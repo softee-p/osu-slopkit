@@ -17,7 +17,7 @@ def test_search_filters(loaded):
 def test_search_local(loaded):
     c, _ = loaded
     r = offline.search(c, "local", limit=100)
-    assert {m["version"] for m in r} == {"Easy", "Hard", "Classic", "Keys", "Gone"}
+    assert {m["version"] for m in r} == {"Easy", "Hard", "Classic", "Keys", "Gone", "Analysis"}
 
 
 def test_similar(loaded):
@@ -46,4 +46,4 @@ def test_stats(loaded):
     s = offline.stats(c, "dump")
     assert s["maps"] == 35 and sum(h["count"] for h in s["star_histogram"]) == 35
     assert s["top_users"][0]["pp"] >= s["top_users"][-1]["pp"]
-    assert offline.stats(c, "local")["maps"] == 5
+    assert offline.stats(c, "local")["maps"] == 6

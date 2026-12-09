@@ -279,5 +279,163 @@ def make_install(out: Path) -> dict:
 def make_all(out: Path) -> dict:
     out = Path(out)
     md5 = make_install(out / "osu_install")
+    make_replays(out / "osu_install")
     make_dump(out / "dump")
     return md5
+
+
+# ---------------------------------------------------------------- replays (generated)
+import math as _math
+
+from .binio import datetime_to_ticks as _ticks
+
+
+def replay_map() -> str:
+    """A 64-object osu!standard map for replay analysis: circles on a loop, every 4th a short slider."""
+    objs = []
+    for i in range(64):
+        a = i * 2 * _math.pi / 16
+        x, y = int(256 + 150 * _math.cos(a)), int(192 + 110 * _math.sin(a))
+        t = 1000 + round(i * 1000 / 6)  # 180 BPM 1/2 notes
+        if i % 4 == 3:
+            objs.append(f"{x},{y},{t},2,0,L|{x + 40}:{y},1,40")
+        else:
+            objs.append(f"{x},{y},{t},{5 if i == 0 else 1},0,0:0:0:0:")
+    objs.append(f"256,192,{1000 + round(64 * 1000 / 6) + 200},12,0,{1000 + round(64 * 1000 / 6) + 1700},0:0:0:0:")
+    return _osu_v14("Replay Study", "osutk Fixtures", "fixture-bot", "Analysis", 0, 5, 4, 7, 9,
+                    ["1000,333.333333333333,4,2,0,60,1,0"], objs, bid=9100005, sid=900003)
+
+
+def _windows(od):
+    return 80 - 6 * od, 140 - 8 * od, 200 - 10 * od
+
+
+def make_std_replay(map_text: str, player: str, mu: float, sigma: float, seed: int, aim_miss=(), tap_no_press=(),
+                    tap_late=(), mods: int = 0, days: int = 0):
+    """Simulates a player. Returns (Replay, truth) where truth lists the planted errors and misses."""
+    from .osufile import parse_osu
+    from .replay import Frame, Replay
+    rng = random.Random(seed)
+    bm = parse_osu(map_text.encode("utf-8"))
+    od, cs = bm.od, bm.cs
+    if mods & 16:
+        od, cs = min(10, od * 1.4), min(10, cs * 1.3)
+    w300, w100, w50 = _windows(od)
+    radius = 54.4 - 4.48 * cs
+    objs = [h for h in bm.hit_objects if h.kind != "spinner"]
+    keyframes, presses, truth = [(0, 256.0, 192.0)], [], {"errors": [], "aim": [], "tap": [], "counts": {"300": 0, "100": 0, "50": 0, "miss": 0}}
+    idx_of = {id(h): i for i, h in enumerate(bm.hit_objects)}
+
+    def kf(t, x, y):
+        if t <= keyframes[-1][0]:
+            t = keyframes[-1][0] + 4
+        keyframes.append((t, x, y))
+        return t
+
+    key = 1
+    for h in objs:
+        i = idx_of[id(h)]
+        x, y = float(h.x), float(384 - h.y if mods & 16 else h.y)
+        if i in aim_miss:
+            x += radius * 2.2
+        arrive = kf(h.time - 60, x + rng.uniform(-2, 2), y + rng.uniform(-2, 2))
+        stay = h.time + (155 if i in tap_late else 70)
+        if i in tap_no_press:
+            kf(stay, x, y)
+            truth["tap"].append(i)
+            truth["counts"]["miss"] += 1
+            continue
+        if i in tap_late:
+            err = 150
+        else:
+            err = max(-55, min(65, round(rng.gauss(mu, sigma))))
+            err = max(err, arrive - h.time + 1)
+        kf(stay, x + rng.uniform(-2, 2), y + rng.uniform(-2, 2))
+        presses.append((h.time + err, key))
+        key = 2 if key == 1 else 1
+        if i in tap_late:
+            truth["tap"].append(i)
+            truth["counts"]["miss"] += 1
+        elif i in aim_miss:
+            truth["aim"].append(i)
+            truth["counts"]["miss"] += 1
+        else:
+            truth["errors"].append(err)
+            truth["counts"]["300" if abs(err) <= w300 else "100" if abs(err) <= w100 else "50"] += 1
+    end = bm.hit_objects[-1].end_time + 300
+    kf(end, 256.0, 192.0)
+
+    def pos(t):
+        for (t0, x0, y0), (t1, x1, y1) in zip(keyframes, keyframes[1:]):
+            if t0 <= t <= t1:
+                k = (t - t0) / (t1 - t0) if t1 > t0 else 0
+                return x0 + (x1 - x0) * k, y0 + (y1 - y0) * k
+        return keyframes[-1][1], keyframes[-1][2]
+
+    holds = [(t, t + 50, 5 if k == 1 else 10) for t, k in presses]
+    times = sorted(set(list(range(0, end, 16)) + [t for t, _, _ in holds] + [e for _, e, _ in holds]))
+    frames = [Frame(0, 256, -500, 0, 0), Frame(-1, 256, -500, 0, -1)]
+    prev_t = -1
+    for t in times:
+        keys = 0
+        for s, e, k in holds:
+            if s <= t < e:
+                keys |= k
+        x, y = pos(t)
+        frames.append(Frame(t - prev_t, round(x, 4), round(y, 4), keys, t))
+        prev_t = t
+    c = truth["counts"]
+    rp = Replay(0, 20240820, hashlib.md5(map_text.encode("utf-8")).hexdigest(), player,
+                hashlib.md5(f"{player}{seed}".encode()).hexdigest(), c["300"], c["100"], c["50"], 0, 0, c["miss"],
+                12345 * c["300"], 40, c["miss"] == 0, mods, "0|1,4000|0.92,8000|0.85,12000|0.9,",
+                _ticks(datetime(2026, 10, 20, 20, 0, tzinfo=timezone.utc) + timedelta(days=days)), frames,
+                0, None, 7_654_321)
+    return rp, truth
+
+
+def make_mania_replay(map_text: str, player: str, seed: int, miss=(5,)):
+    from .osufile import parse_osu
+    from .replay import Frame, Replay
+    rng = random.Random(seed)
+    bm = parse_osu(map_text.encode("utf-8"))
+    keys = int(round(bm.cs))
+    events, errors = [], []
+    for i, h in enumerate(bm.hit_objects):
+        if i in miss:
+            continue
+        col = min(keys - 1, int(h.x * keys / 512))
+        err = round(rng.gauss(3, 10))
+        errors.append(err)
+        end = max(h.end_time, h.time) + 40
+        events.append((h.time + err, end + err, col))
+    times = sorted({t for s, e, _ in events for t in (s, e)} | set(range(0, bm.hit_objects[-1].end_time + 300, 50)))
+    frames, prev = [], 0
+    for t in times:
+        mask = 0
+        for s, e, col in events:
+            if s <= t < e:
+                mask |= 1 << col
+        frames.append(Frame(t - prev, float(mask), 0.0, 0, t))
+        prev = t
+    rp = Replay(3, 20240820, hashlib.md5(map_text.encode("utf-8")).hexdigest(), player,
+                hashlib.md5(f"mania{seed}".encode()).hexdigest(), len(errors), 0, 0, 0, 0, len(miss), 900000, 8,
+                False, 0, "", _ticks(datetime(2026, 10, 21, 20, 0, tzinfo=timezone.utc)), frames, 0, None, 99)
+    return rp, {"errors": errors, "miss": list(miss)}
+
+
+def make_replays(install: Path) -> dict:
+    from .replay import write_osr
+    songs = install / "Songs" / "900003 osutk Fixtures - Replay Study"
+    songs.mkdir(parents=True, exist_ok=True)
+    text = replay_map()
+    (songs / "osutk Fixtures - Replay Study (fixture-bot) [Analysis].osu").write_bytes(text.encode("utf-8"))
+    _silent_wav(songs / "audio.wav")
+    out = install / "Replays"
+    out.mkdir(parents=True, exist_ok=True)
+    a, ta = make_std_replay(text, PLAYER, mu=4, sigma=12, seed=1, aim_miss=(20,), tap_no_press=(41,), tap_late=(52,))
+    b, tb = make_std_replay(text, "fixture_rival", mu=-6, sigma=20, seed=2, aim_miss=(9, 33), days=1)
+    (out / "fixture_player - osutk Fixtures - Replay Study [Analysis] (2026-10-20) Osu.osr").write_bytes(write_osr(a))
+    (out / "fixture_rival - osutk Fixtures - Replay Study [Analysis] (2026-10-21) Osu.osr").write_bytes(write_osr(b))
+    m, tm = make_mania_replay(mania_map(), PLAYER, seed=3)
+    (out / "fixture_player - Test Pattern - Square Wave [Keys] (2026-10-21) OsuMania.osr").write_bytes(write_osr(m))
+    return {"a": ta, "b": tb, "mania": tm}

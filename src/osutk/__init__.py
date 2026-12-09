@@ -1,3 +1,3 @@
 """osu-toolkit: a local-first osu! toolkit. Nothing in this package contacts osu! servers
 except osutk.usermode, and only when the user explicitly starts it."""
-__version__ = "0.1.0"
+__version__ = "0.2.0"

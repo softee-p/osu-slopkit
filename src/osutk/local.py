@@ -10,7 +10,8 @@ from pathlib import Path
 from . import legacydb
 from .binio import ticks_to_datetime
 from .osufile import parse_osu
-from .pp import pp_for_map
+from . import difficulty
+from .replay import parse_osr
 from .store import MAP_COLS, get_meta, set_meta
 
 OSUDB_STATUS = {4: 1, 5: 2, 6: 3, 7: 4, 2: 0}  # osu!.db ranked status -> dump "approved" scheme
@@ -99,7 +100,9 @@ def load_osudb(conn, path: Path, force=False) -> int | None:
 
 def scan_songs(conn, songs: Path) -> dict:
     seen, parsed, skipped, errors = set(), 0, 0, []
-    known = {r["file"]: (r["size"], r["mtime_ns"]) for r in conn.execute("SELECT file, size, mtime_ns FROM local_beatmaps")}
+    # A file scanned before rosu-pp was available has no star rating yet: read it again once rosu-pp is there.
+    known = {r["file"]: (r["size"], r["mtime_ns"]) if (r["stars"] is not None or not difficulty.HAVE_ROSU) else None
+             for r in conn.execute("SELECT file, size, mtime_ns, stars FROM local_beatmaps")}
     for root, _dirs, files in os.walk(songs):
         for fn in files:
             if not fn.lower().endswith(".osu"):
@@ -117,13 +120,20 @@ def scan_songs(conn, songs: Path) -> dict:
                 errors.append(f"{p}: {e}")
                 continue
             s = bm.summary()
+            stars = None
+            if difficulty.HAVE_ROSU:
+                try:
+                    calc = difficulty.calculate(str(p))
+                    stars, s["max_combo"] = calc["stars"], calc["max_combo"]
+                except Exception as e:
+                    errors.append(f"{p}: star rating failed: {e}")
             audio = str(Path(root) / s["audio"]) if s["audio"] else None
             conn.execute("INSERT OR REPLACE INTO local_beatmaps (file, size, mtime_ns, beatmap_id, beatmapset_id, artist, "
                          "title, creator, version, mode, status, stars, bpm, length, drain, ar, od, cs, hp, circles, sliders, "
                          "spinners, max_combo, playcount, md5, audio_path, path, bpm_min, bpm_max, format_version) "
                          "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                          (key, st.st_size, st.st_mtime_ns, s["beatmap_id"], s["beatmapset_id"], s["artist"], s["title"],
-                          s["creator"], s["version"], s["mode"], None, None, s["bpm"], s["length_s"], s["drain_s"],
+                          s["creator"], s["version"], s["mode"], None, stars, s["bpm"], s["length_s"], s["drain_s"],
                           s["ar"], s["od"], s["cs"], s["hp"], s["circles"], s["sliders"] + s["holds"], s["spinners"],
                           s["max_combo"], None, s["md5"], audio, key, s["bpm_min"], s["bpm_max"], s["format_version"]))
             parsed += 1
@@ -138,7 +148,7 @@ def rebuild_local_maps(conn):
     cols = ",".join(MAP_COLS)
     conn.execute(f"""INSERT OR IGNORE INTO local_maps ({cols})
         SELECT l.beatmap_id, l.beatmapset_id, l.artist, l.title, l.creator, l.version, l.mode,
-               o.status, o.stars, l.bpm, l.length, l.drain, l.ar, l.od, l.cs, l.hp, l.circles, l.sliders, l.spinners,
+               o.status, COALESCE(l.stars, o.stars), l.bpm, l.length, l.drain, l.ar, l.od, l.cs, l.hp, l.circles, l.sliders, l.spinners,
                l.max_combo, (SELECT COUNT(*) FROM local_scores s WHERE s.beatmap_md5 = l.md5), l.md5, l.audio_path, l.path
         FROM local_beatmaps l LEFT JOIN osudb_maps o ON o.md5 = l.md5""")
     songs = get_meta(conn, "songs_dir")
@@ -165,6 +175,7 @@ def scan(conn, osu_dir, songs_dir=None, force=False) -> dict:
     out["scores"] = load_scores(conn, files["scores"], force) if "scores" in files else "missing"
     out["collections"] = load_collections(conn, files["collections"], force) if "collections" in files else "missing"
     out["songs"] = scan_songs(conn, songs) if songs.is_dir() else "missing"
+    out["replays"] = scan_replays(conn, [osu_dir / "Replays", osu_dir / "Data" / "r"])
     rebuild_local_maps(conn)
     conn.commit()
     for k in ("osudb_maps", "scores", "collections"):
@@ -189,19 +200,28 @@ def refresh_scores(conn) -> bool:
 
 # ------------------------------------------------------------------ queries
 _HIST_SQL = """SELECT s.*, m.artist, m.title, m.version, m.creator, m.stars, m.od, m.ar, m.circles, m.sliders, m.spinners,
-  m.max_combo AS map_max_combo, m.beatmap_id FROM local_scores s LEFT JOIN local_maps m ON m.md5 = s.beatmap_md5"""
+  m.max_combo AS map_max_combo, m.beatmap_id, m.creator, m.path FROM local_scores s LEFT JOIN local_maps m ON m.md5 = s.beatmap_md5"""
 
 
 def _enrich(r) -> dict:
     d = dict(r)
     d["mods_str"] = legacydb.mods_to_str(d.get("mods") or 0)
     est = None
-    if d.get("stars") and d.get("mode") == 0:
-        est = pp_for_map({"stars": d["stars"], "mode": 0, "od": d.get("od"), "ar": d.get("ar"),
-                          "circles": d.get("circles"), "sliders": d.get("sliders"), "spinners": d.get("spinners"),
-                          "max_combo": d.get("map_max_combo")},
-                         acc=d["accuracy"], misses=d["miss"], combo=d["max_combo"], mods=d.get("mods") or 0)
+    if d.get("path") or d.get("stars"):
+        row = {"path": d.get("path"), "stars": d.get("stars"), "mode": d.get("mode"), "od": d.get("od"), "ar": d.get("ar"),
+               "circles": d.get("circles"), "sliders": d.get("sliders"), "spinners": d.get("spinners"),
+               "max_combo": d.get("map_max_combo")}
+        mods = (d.get("mods") or 0) & ~(1 << 23)  # Target Practice is not a pp mod
+        try:
+            est = difficulty.for_map(row, mods=mods, combo=d["max_combo"], misses=d["miss"], n300=d["n300"],
+                                     n100=d["n100"], n50=d["n50"], n_geki=d["geki"], n_katu=d["katu"],
+                                     mode=d.get("mode")) if d.get("path") else \
+                difficulty.for_map(row, mods=mods, acc=d["accuracy"], misses=d["miss"], combo=d["max_combo"])
+        except Exception:
+            est = None
     d["pp_estimate"] = est["pp"] if est else None
+    d["pp_engine"] = est["engine"] if est else None
+    d["stars_mod"] = est["stars"] if est and not est.get("approximate") else d.get("stars")
     return d
 
 
@@ -288,3 +308,51 @@ def overlay(conn, session_hours: float = 4.0) -> dict:
     return {"latest": last, "session": {"plays": row[0], "avg_accuracy": round(row[1], 4) if row[1] else None,
                                         "misses": row[2], "since": since},
             "note": "Fed from your local scores.db only. osu! stable writes scores when a play is saved."}
+
+
+def scan_replays(conn, dirs) -> dict:
+    """Index .osr files (osu!/Replays and osu!/Data/r). Unchanged files are skipped."""
+    known = {r["path"]: (r["size"], r["mtime_ns"]) for r in conn.execute("SELECT path, size, mtime_ns FROM replays")}
+    seen, parsed, errors = set(), 0, []
+    for d in dirs:
+        d = Path(d)
+        if not d.is_dir():
+            continue
+        for p in sorted(d.rglob("*.osr")):
+            key = str(p)
+            seen.add(key)
+            st = p.stat()
+            if known.get(key) == (st.st_size, st.st_mtime_ns):
+                continue
+            try:
+                rp = parse_osr(p.read_bytes())
+            except Exception as e:
+                errors.append(f"{p}: {e}")
+                continue
+            conn.execute("INSERT OR REPLACE INTO replays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                         (key, st.st_size, st.st_mtime_ns, rp.beatmap_md5, rp.replay_md5, rp.player, rp.mode, rp.mods,
+                          rp.score, rp.n300, rp.n100, rp.n50, rp.geki, rp.katu, rp.miss, rp.max_combo,
+                          _iso(rp.timestamp), len(rp.frames)))
+            parsed += 1
+    gone = set(known) - seen
+    conn.executemany("DELETE FROM replays WHERE path=?", [(g,) for g in gone])
+    return {"parsed": parsed, "unchanged": len(seen) - parsed - len(errors), "removed": len(gone), "errors": errors}
+
+
+def list_replays(conn) -> list[dict]:
+    rows = conn.execute("""SELECT r.rowid AS id, r.*, m.artist, m.title, m.version, m.stars, m.path AS map_path
+        FROM replays r LEFT JOIN local_maps m ON m.md5 = r.beatmap_md5 ORDER BY r.played_at DESC""").fetchall()
+    out = []
+    for r in rows:
+        d = dict(r)
+        d["mods_str"] = legacydb.mods_to_str(d["mods"] or 0)
+        d["accuracy"] = round(legacydb.accuracy(d["mode"], d["n300"], d["n100"], d["n50"], d["geki"], d["katu"], d["miss"]), 6)
+        out.append(d)
+    return out
+
+
+def get_replay(conn, replay_id: int) -> dict:
+    r = next((x for x in list_replays(conn) if x["id"] == int(replay_id)), None)
+    if not r:
+        raise LookupError(f"replay {replay_id} not found; run osutk scan first")
+    return r

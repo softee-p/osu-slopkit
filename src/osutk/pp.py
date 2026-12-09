@@ -17,7 +17,7 @@ from __future__ import annotations
 
 import math
 
-FORMULA_LABEL = ("Approximate osu!standard pp (simplified 2014-era ppv2 formula from star rating, "
+FORMULA_LABEL = ("Fallback only. Approximate osu!standard pp (simplified 2014-era ppv2 formula from star rating, "
                  "OD, AR, accuracy, misses, combo). Not official pp; expect +/-15-30% error.")
 
 

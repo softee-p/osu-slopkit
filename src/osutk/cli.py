@@ -9,7 +9,7 @@ import sys
 import webbrowser
 from pathlib import Path
 
-from . import __version__, export, local, offline
+from . import __version__, analysis, difficulty, export, legacydb, local, offline
 from . import pp as ppmod
 from .store import connect, default_db_path
 
@@ -88,26 +88,143 @@ def cmd_search(a, conn):
     _print_maps(rows)
 
 
+def _pp_kw(a) -> dict:
+    kw = {"mods": a.mods or 0}
+    if a.acc is not None:
+        kw["acc"] = a.acc / 100 if a.acc > 1 else a.acc
+    for k in ("misses", "combo", "n300", "n100", "n50", "n_geki", "n_katu"):
+        if getattr(a, k) is not None:
+            kw[k] = getattr(a, k)
+    if a.clock_rate:
+        kw["clock_rate"] = a.clock_rate
+    if a.mode:
+        kw["mode"] = a.mode
+    return kw
+
+
+def _print_pp(est, label):
+    if not est:
+        print("no pp available for this map (the rough fallback only covers osu!standard)")
+        return 1
+    parts = [f"{k[3:]} {est[k]:.1f}" for k in ("pp_aim", "pp_speed", "pp_accuracy", "pp_flashlight", "pp_difficulty")
+             if est.get(k) is not None]
+    mods = legacydb.mods_to_str(est.get("mods") or 0)
+    print(f"{label}")
+    print(f"{est['pp']:.2f} pp  ({', '.join(parts)})")
+    stars = f"{est['stars']:.2f}" if est.get("stars") is not None else "?"
+    extra = f"  AR {est['ar']}  OD {est['od']}  CS {est['cs']}  HP {est['hp']}  x{est['clock_rate']}" if est.get("ar") is not None else ""
+    print(f"{stars} stars +{mods}  max combo {est.get('max_combo')}{extra}")
+    print(f"engine: {est['engine']}" + (f" ({est.get('reason')})" if est.get("approximate") else ""))
+    if est.get("approximate"):
+        print(f"note: {ppmod.FORMULA_LABEL}")
+    return 0
+
+
 def cmd_pp(a, conn):
-    acc = a.acc / 100 if a.acc > 1 else a.acc
+    kw = _pp_kw(a)
+    if a.file:
+        if not difficulty.HAVE_ROSU:
+            print("rosu-pp-py is not installed; --file needs it", file=sys.stderr)
+            return 1
+        return _print_pp(difficulty.calculate(a.file, **kw), Path(a.file).name)
     if a.beatmap:
         m = offline.get_map(conn, a.source, a.beatmap)
         if not m:
             print(f"beatmap {a.beatmap} not found in {a.source} data", file=sys.stderr)
             return 1
-        est = ppmod.pp_for_map(m, acc=acc, misses=a.misses, combo=a.combo)
-        print(f"{m['artist']} - {m['title']} [{m['version']}]  {m['stars']}*")
-    else:
-        if a.stars is None:
-            print("give --stars or --beatmap", file=sys.stderr)
+        from .store import get_meta
+        est = difficulty.for_map(m, get_meta(conn, "osu_files_dir"), **kw)
+        return _print_pp(est, f"{m['artist']} - {m['title']} [{m['version']}]")
+    if a.stars is None:
+        print("give --file, --beatmap or --stars", file=sys.stderr)
+        return 2
+    acc = kw.get("acc", 1.0)
+    est = ppmod.estimate_pp(a.stars, acc, kw.get("misses", 0), a.combo, a.max_combo, a.objects, None, a.od, a.ar,
+                            difficulty.parse_mods(kw["mods"]))
+    if est:
+        est.update(engine=difficulty.FALLBACK_ENGINE, reason="only a star rating was given", stars=a.stars,
+                   max_combo=a.max_combo, pp_aim=est["aim"], pp_speed=est["speed"], pp_accuracy=est["accuracy"],
+                   approximate=True, mods=difficulty.parse_mods(kw["mods"]))
+    return _print_pp(est, f"{a.stars} stars (no map given)")
+
+
+def _resolve_map(conn, rp, map_path):
+    if map_path:
+        return Path(map_path)
+    r = conn.execute("SELECT path FROM local_maps WHERE md5 = ?", (rp.beatmap_md5,)).fetchone()
+    if r and r[0] and Path(r[0]).is_file():
+        return Path(r[0])
+    raise LookupError("cannot find the beatmap for this replay; run osutk scan <osu folder> or pass --map file.osu")
+
+
+def cmd_replay(a, conn):
+    from .osufile import parse_osu
+    from .replay import parse_osr
+    rp = parse_osr(Path(a.file).read_bytes())
+    bm = parse_osu(_resolve_map(conn, rp, a.map).read_bytes())
+    if a.action == "heatmap":
+        return _out(analysis.heatmap_svg(rp, bm, title=f"{rp.player} · cursor heatmap"), a.out or "heatmap.svg")
+    if a.action == "compare":
+        if not a.other:
+            print("compare needs two replay files", file=sys.stderr)
             return 2
-        est = ppmod.estimate_pp(a.stars, acc, a.misses, a.combo, a.max_combo, a.objects, None, a.od, a.ar)
-    if not est:
-        print("pp estimate is only available for osu!standard maps with a star rating")
+        rb = parse_osr(Path(a.other).read_bytes())
+        if rb.beatmap_md5 != rp.beatmap_md5:
+            print("the two replays are for different beatmaps", file=sys.stderr)
+            return 1
+        cmp = analysis.compare(rp, rb, bm)
+        if a.json:
+            return _out(export.to_json(cmp), a.json)
+        for side in ("a", "b"):
+            s = cmp[side]
+            print(f"{side.upper()} {s['player']:<16} UR {s['summary']['unstable_rate']:>7}  mean {s['summary']['mean_error']:+} ms  "
+                  f"300/100/50/miss {s['counts'].get('300')}/{s['counts'].get('100')}/{s['counts'].get('50')}/{s['counts']['miss']}  "
+                  f"aim misses {s['aim_misses']}  tap misses {s['tap_misses']}")
+        cd = cmp.get("cursor_diff")
+        if cd:
+            print(f"cursor distance between the two: mean {cd['mean']} px, median {cd['median']} px, max {cd['max']} px")
+        print(f"misses only in A: {cmp['misses_only_a']}  only in B: {cmp['misses_only_b']}  both: {cmp['misses_both']}")
+        if a.out:
+            _out(analysis.compare_svg(cmp), a.out)
+        return
+    res = analysis.analyze(rp, bm)
+    if a.json:
+        return _out(export.to_json(res), a.json)
+    s = res["summary"]
+    print(f"{rp.player} on {bm.metadata.get('Artist')} - {bm.metadata.get('Title')} [{bm.metadata.get('Version')}] "
+          f"+{legacydb.mods_to_str(rp.mods)}  ({['osu!', 'taiko', 'catch', 'mania'][rp.mode]})")
+    if not res["supported"]:
+        print(res["note"])
+        return
+    print(f"unstable rate {s['unstable_rate']}  mean error {s['mean_error']:+} ms  ({s['early']} early, {s['late']} late)")
+    print("judgements: " + "  ".join(f"{k} {v}" for k, v in res["counts"].items())
+          + f"   (replay header: 300 {rp.n300}, 100 {rp.n100}, 50 {rp.n50}, miss {rp.miss})")
+    print(f"hit windows (ms): " + "  ".join(f"{k} ±{v}" for k, v in res["windows"].items()))
+    print(f"misses: {len(res['misses'])} ({res['aim_misses']} aim, {res['tap_misses']} tap)")
+    for m in res["misses"]:
+        print(f"  {m['time'] / 1000:7.2f}s  object {m['index']:>4}  {m['type']:<3}  {m['detail']}")
+    if res.get("best_effort") or res.get("note"):
+        print(f"note: {res['note']}")
+
+
+def cmd_osu_files(a, conn):
+    from .store import set_meta
+    d = Path(a.folder).expanduser().resolve()
+    if not d.is_dir():
+        print(f"not a folder: {d}", file=sys.stderr)
         return 1
-    print(f"~{est['pp']:.0f} pp  (aim {est['aim']:.0f}, speed {est['speed']:.0f}, accuracy {est['accuracy']:.0f}) "
-          f"at {acc * 100:.2f}%, {a.misses} miss")
-    print(f"note: {ppmod.FORMULA_LABEL}")
+    n = sum(1 for _ in d.glob("*.osu"))
+    set_meta(conn, "osu_files_dir", str(d))
+    conn.commit()
+    print(f"using {n:,} .osu files in {d} for exact pp of dump maps (named <beatmap_id>.osu)")
+
+
+def cmd_desktop(a, conn):
+    from .desktop import run
+    if a.osu_dir:
+        local.scan(conn, a.osu_dir)
+    conn.close()
+    return run(a.db, port=a.port, smoke=a.smoke)
 
 
 def cmd_recommend(a, conn):
@@ -131,7 +248,7 @@ def cmd_recommend(a, conn):
         print(f"target ~{target:.0f} pp (your top local plays +5%):")
         return _print_maps(offline.near_pp(conn, a.source, target, acc, 0.15, a.limit, exclude_md5=played), "pp_estimate")
     if a.pp:
-        print(f"maps worth ~{a.pp:.0f} pp at {acc * 100:.1f}% (approximate):")
+        print(f"maps worth ~{a.pp:.0f} pp at {acc * 100:.1f}% (rosu-pp where a .osu file is known, else the labelled fallback):")
         return _print_maps(offline.near_pp(conn, a.source, a.pp, acc, a.band or 0.1, a.limit), "pp_estimate")
     stars = a.stars if a.stars is not None else 4.0
     print(f"popular maps near {stars:.2f} stars:")
@@ -163,6 +280,8 @@ def cmd_scan(a, conn):
             print(f"  skipped {e}")
     else:
         print("Songs folder: missing")
+    rep = r.get("replays") or {}
+    print(f"Replays: {rep.get('parsed', 0)} read, {rep.get('unchanged', 0)} unchanged, {rep.get('removed', 0)} removed")
     print(f"{r['local_maps']} maps known locally")
 
 
@@ -179,7 +298,7 @@ def cmd_history(a, conn):
     print(f"{s['plays']} plays on {s['unique_maps']} maps, avg accuracy {s['avg_accuracy'] * 100:.2f}%, "
           f"grades " + " ".join(f"{g}:{n}" for g, n in s["grades"].items()))
     for h in rows:
-        pp = f"~{h['pp_estimate']:.0f}pp" if h["pp_estimate"] else ""
+        pp = (f"{h['pp_estimate']:.0f}pp" if (h.get("pp_engine") or "").startswith("rosu") else f"~{h['pp_estimate']:.0f}pp") if h["pp_estimate"] else ""
         print(f"{(h['played_at'] or '')[:16]}  {h['grade']:>3}  {h['accuracy'] * 100:6.2f}%  {h['max_combo']:>4}x  "
               f"{h['miss']:>2} miss  {h['mods_str']:<6} {pp:>7}  {h.get('artist') or '?'} - {h.get('title') or h['beatmap_md5']} [{h.get('version') or ''}]")
 
@@ -286,12 +405,32 @@ def build_parser() -> argparse.ArgumentParser:
     s = sub.add_parser("search", help="search beatmaps"); _add_filters(s)
     s.add_argument("--json", metavar="FILE"); s.add_argument("--csv", metavar="FILE"); s.set_defaults(fn=cmd_search)
 
-    s = sub.add_parser("pp", help="approximate osu!standard pp for a map or star rating")
-    s.add_argument("--beatmap", help="beatmap id (dump) or md5 (local)"); s.add_argument("--source", choices=["dump", "local"], default="dump")
-    s.add_argument("--stars", type=float); s.add_argument("--acc", type=float, default=100.0, help="accuracy, e.g. 98.5")
-    s.add_argument("--misses", type=int, default=0); s.add_argument("--combo", type=int); s.add_argument("--max-combo", type=int)
-    s.add_argument("--objects", type=int); s.add_argument("--od", type=float, default=8.0); s.add_argument("--ar", type=float, default=9.0)
+    s = sub.add_parser("pp", help="star rating and pp in all modes with mods (rosu-pp)")
+    s.add_argument("--file", help="a .osu file"); s.add_argument("--beatmap", help="beatmap id (dump) or md5 (local)")
+    s.add_argument("--source", choices=["dump", "local"], default="dump")
+    s.add_argument("--mods", help="e.g. HDDT, +HR, NC, EZFL"); s.add_argument("--clock-rate", type=float, help="custom speed, e.g. 1.2")
+    s.add_argument("--mode", help="convert an osu!standard map: taiko, catch or mania")
+    s.add_argument("--acc", type=float, help="accuracy, e.g. 98.5"); s.add_argument("--misses", type=int); s.add_argument("--combo", type=int)
+    s.add_argument("--n300", type=int); s.add_argument("--n100", type=int); s.add_argument("--n50", type=int)
+    s.add_argument("--geki", type=int, dest="n_geki", help="gekis (mania: MAX/320s)"); s.add_argument("--katu", type=int, dest="n_katu", help="katus (mania: 200s)")
+    g = s.add_argument_group("fallback only (no map)")
+    g.add_argument("--stars", type=float); g.add_argument("--max-combo", type=int); g.add_argument("--objects", type=int)
+    g.add_argument("--od", type=float, default=8.0); g.add_argument("--ar", type=float, default=9.0)
     s.set_defaults(fn=cmd_pp)
+
+    s = sub.add_parser("replay", help="analyze | compare | heatmap for .osr replays")
+    s.add_argument("action", choices=["analyze", "compare", "heatmap"]); s.add_argument("file", help=".osr replay")
+    s.add_argument("other", nargs="?", help="second .osr (compare)"); s.add_argument("--map", help="the .osu file (found automatically after osutk scan)")
+    s.add_argument("--json", metavar="FILE"); s.add_argument("-o", "--out", help="SVG output (heatmap, compare)")
+    s.set_defaults(fn=cmd_replay)
+
+    s = sub.add_parser("osu-files", help="folder of <beatmap_id>.osu files (data.ppy.sh osu_files dump) for exact dump pp")
+    s.add_argument("folder"); s.set_defaults(fn=cmd_osu_files)
+
+    s = sub.add_parser("desktop", help="open the app in a desktop window (pywebview)")
+    s.add_argument("--port", type=int, default=0); s.add_argument("--osu-dir")
+    s.add_argument("--smoke", type=float, help="check the window loads, then close after N seconds")
+    s.set_defaults(fn=cmd_desktop)
 
     s = sub.add_parser("recommend", help="map suggestions by stars, pp, similarity, a dump player, or your local plays")
     s.add_argument("--source", choices=["dump", "local"], default="dump")

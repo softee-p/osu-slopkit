@@ -10,7 +10,9 @@ import os
 from datetime import datetime, timezone
 from pathlib import Path
 
+from . import difficulty
 from . import pp as ppmod
+from .store import get_meta
 from .sqldump import iter_dump, sqlite_affinity
 from .store import MAP_COLS, columns, q, table_exists
 
@@ -337,16 +339,18 @@ def near_pp(conn, source: str, target_pp: float, acc: float = 0.98, band: float 
             exclude_ids=(), exclude_md5=()) -> list[dict]:
     centre = ppmod.stars_for_pp(target_pp, acc)
     rows = conn.execute(f"SELECT * FROM {map_table(source)} WHERE mode = 0 AND stars BETWEEN ? AND ?",
-                        (centre - 1.5, centre + 1.5)).fetchall()
+                        (centre * 0.5 - 1.0, centre * 1.6 + 2.5)).fetchall()  # wide: rosu pp can differ a lot from the rough formula
+    files = get_meta(conn, "osu_files_dir")
     ex_i, ex_m = set(exclude_ids), set(exclude_md5)
     out = []
     for r in rows:
         r = dict(r)
         if r["beatmap_id"] in ex_i or r["md5"] in ex_m:
             continue
-        est = ppmod.pp_for_map(r, acc=acc)
+        est = difficulty.for_map(r, files, acc=acc)
         if est and abs(est["pp"] - target_pp) <= target_pp * band:
             r["pp_estimate"] = est["pp"]
+            r["pp_engine"] = est["engine"]
             out.append(r)
     out.sort(key=lambda r: (-(r.get("playcount") or 0), abs(r["pp_estimate"] - target_pp)))
     return out[:limit]

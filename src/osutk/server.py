@@ -9,7 +9,11 @@ import urllib.parse
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
-from . import export, local, offline
+from functools import lru_cache
+
+from . import analysis, difficulty, export, local, offline
+from .osufile import parse_osu
+from .replay import parse_osr
 from . import pp as ppmod
 from .store import connect, get_meta
 
@@ -27,6 +31,46 @@ def _filters(qs: dict) -> dict:
     if "desc" in f:
         f["desc"] = f["desc"] in ("1", "true", "yes")
     return f
+
+
+@lru_cache(maxsize=64)
+def _load_pair(osr_path: str, osr_mtime: int, map_path: str, map_mtime: int):
+    rp = parse_osr(Path(osr_path).read_bytes())
+    bm = parse_osu(Path(map_path).read_bytes())
+    return rp, bm
+
+
+def replay_and_map(conn, replay_id):
+    row = local.get_replay(conn, replay_id)
+    if not row.get("map_path") or not Path(row["map_path"]).is_file():
+        raise LookupError("the beatmap for this replay is not in your Songs folder")
+    rp, bm = _load_pair(row["path"], Path(row["path"]).stat().st_mtime_ns, row["map_path"],
+                        Path(row["map_path"]).stat().st_mtime_ns)
+    return row, rp, bm
+
+
+@lru_cache(maxsize=64)
+def _analysis(osr_path: str, osr_mtime: int, map_path: str, map_mtime: int) -> dict:
+    rp, bm = _load_pair(osr_path, osr_mtime, map_path, map_mtime)
+    return analysis.analyze(rp, bm)
+
+
+PP_INT = ("misses", "combo", "n300", "n100", "n50", "n_geki", "n_katu")
+
+
+def _pp_kwargs(qs) -> dict:
+    kw = {"mods": qs.get("mods") or 0}
+    if qs.get("acc") not in (None, ""):
+        a = float(qs["acc"])
+        kw["acc"] = a / 100 if a > 1 else a
+    for k in PP_INT:
+        if qs.get(k) not in (None, ""):
+            kw[k] = int(qs[k])
+    if qs.get("clock_rate") not in (None, ""):
+        kw["clock_rate"] = float(qs["clock_rate"])
+    if qs.get("mode") not in (None, ""):
+        kw["mode"] = qs["mode"]
+    return kw
 
 
 def _f(qs, key, default=None, cast=float):
@@ -71,6 +115,9 @@ class Handler(BaseHTTPRequestHandler):
         u = urllib.parse.urlparse(self.path)
         qs = {k: v[-1] for k, v in urllib.parse.parse_qs(u.query).items()}
         path = u.path
+        seen = getattr(self.server, "seen", None)
+        if seen is not None:
+            seen.add(path)
         try:
             if path in ("/", "/index.html"):
                 return self._static("index.html")
@@ -83,7 +130,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._route(conn, path, qs)
             finally:
                 conn.close()
-        except (ValueError, LookupError, FileNotFoundError) as e:
+        except (LookupError, FileNotFoundError) as e:
+            return self._json({"error": str(e)}, 404)
+        except ValueError as e:
             return self._json({"error": str(e)}, 400)
         except Exception as e:  # pragma: no cover
             return self._json({"error": f"internal error: {e}"}, 500)
@@ -107,27 +156,70 @@ class Handler(BaseHTTPRequestHandler):
                 "local_maps": conn.execute("SELECT COUNT(*) FROM local_maps").fetchone()[0],
                 "local_scores": conn.execute("SELECT COUNT(*) FROM local_scores").fetchone()[0],
                 "osu_dir": get_meta(conn, "osu_dir"), "player": get_meta(conn, "osudb_player"),
+                "pp_engine": difficulty.ENGINE or difficulty.FALLBACK_ENGINE,
+                "osu_files_dir": get_meta(conn, "osu_files_dir"),
+                "replays": conn.execute("SELECT COUNT(*) FROM replays").fetchone()[0],
                 "pp_formula": ppmod.FORMULA_LABEL})
         if path == "/api/search":
             rows = offline.search(conn, src, **_filters(qs))
             acc = _f(qs, "acc", 0.98)
+            files = get_meta(conn, "osu_files_dir")
             for r in rows:
-                est = ppmod.pp_for_map(r, acc=acc)
+                est = difficulty.for_map(r, files, acc=acc)
                 r["pp_estimate"] = est["pp"] if est else None
+                r["pp_engine"] = est["engine"] if est else None
             return self._json({"source": src, "count": len(rows), "results": rows})
         if path == "/api/pp":
-            acc = _f(qs, "acc", 1.0)
-            if acc > 1:
-                acc /= 100
-            kw = dict(acc=acc, misses=_f(qs, "misses", 0, int), combo=_f(qs, "combo", None, int))
+            kw = _pp_kwargs(qs)
             if qs.get("beatmap"):
                 m = offline.get_map(conn, src, qs["beatmap"])
                 if not m:
                     raise LookupError("beatmap not found")
-                return self._json({"map": m, "estimate": ppmod.pp_for_map(m, **kw)})
-            return self._json({"estimate": ppmod.estimate_pp(
-                _f(qs, "stars"), max_combo=_f(qs, "max_combo", None, int), n_objects=_f(qs, "objects", None, int),
-                od=_f(qs, "od", 8.0), ar=_f(qs, "ar", 9.0), **kw)})
+                return self._json({"map": m, "estimate": difficulty.for_map(m, get_meta(conn, "osu_files_dir"), **kw)})
+            acc = kw.get("acc", 1.0)
+            est = ppmod.estimate_pp(_f(qs, "stars"), acc, kw.get("misses", 0), kw.get("combo"),
+                                    _f(qs, "max_combo", None, int), _f(qs, "objects", None, int), None,
+                                    _f(qs, "od", 8.0), _f(qs, "ar", 9.0), difficulty.parse_mods(kw["mods"]))
+            if est:
+                est["engine"] = difficulty.FALLBACK_ENGINE
+            return self._json({"estimate": est, "note": "No map given: this is the rough fallback formula"})
+        if path == "/api/replays":
+            return self._json({"replays": local.list_replays(conn)})
+        if path == "/api/replay/analyze":
+            row, rp, bm = replay_and_map(conn, qs.get("id"))
+            res = dict(_analysis(row["path"], Path(row["path"]).stat().st_mtime_ns, row["map_path"],
+                                 Path(row["map_path"]).stat().st_mtime_ns))
+            res["replay"] = {k: row[k] for k in ("id", "player", "artist", "title", "version", "stars", "mods_str",
+                                                 "accuracy", "played_at", "max_combo", "score")}
+            res["objects"] = [{"t": h.time, "x": h.x, "y": h.y, "kind": h.kind, "end": h.end_time} for h in bm.hit_objects]
+            res["cursor"] = analysis.cursor_track(rp, _f(qs, "step", 16, int))
+            res["life"] = rp.life()
+            st = difficulty.adjusted_settings(bm.ar, bm.od, bm.cs, bm.hp, rp.mods)
+            ar = st["ar"]
+            res["preempt"] = round((1200 + 600 * (5 - ar) / 5 if ar < 5 else 1200 - 750 * (ar - 5) / 5) * st["clock_rate"], 1)
+            res["flip"] = bool(rp.mods & 16)
+            res["settings"] = st
+            try:
+                res["pp"] = difficulty.calculate(row["map_path"], mods=rp.mods & ~(1 << 23), combo=rp.max_combo,
+                                                 misses=rp.miss, n300=rp.n300, n100=rp.n100, n50=rp.n50,
+                                                 n_geki=rp.geki, n_katu=rp.katu, mode=rp.mode)
+            except Exception:
+                res["pp"] = None
+            return self._json(res)
+        if path == "/api/replay/heatmap.svg":
+            row, rp, bm = replay_and_map(conn, qs.get("id"))
+            return self._send(200, analysis.heatmap_svg(rp, bm).encode("utf-8"), "image/svg+xml; charset=utf-8")
+        if path == "/api/replay/compare":
+            ra, a, bm = replay_and_map(conn, qs.get("a"))
+            rb, b, _ = replay_and_map(conn, qs.get("b"))
+            if ra["beatmap_md5"] != rb["beatmap_md5"]:
+                raise ValueError("pick two replays of the same beatmap")
+            res = analysis.compare(a, b, bm)
+            res["a"]["label"] = f"{ra['player']} · {ra['mods_str']} · {(ra['played_at'] or '')[:10]}"
+            res["b"]["label"] = f"{rb['player']} · {rb['mods_str']} · {(rb['played_at'] or '')[:10]}"
+            res["a"]["errors"] = [[h["time"], h["error"]] for h in analysis.analyze(a, bm)["hits"]]
+            res["b"]["errors"] = [[h["time"], h["error"]] for h in analysis.analyze(b, bm)["hits"]]
+            return self._json(res)
         if path == "/api/recommend":
             limit = _f(qs, "limit", 20, int)
             if qs.get("like"):
@@ -185,6 +277,7 @@ def make_server(db_path, host="127.0.0.1", port=8727) -> ThreadingHTTPServer:
     handler = type("BoundHandler", (Handler,), {})
     handler.db_path = db_path
     srv = ThreadingHTTPServer((host, port), handler)
+    srv.seen = set()  # paths requested so far (lets `osutk desktop --smoke` prove the page's JS ran)
     real_port = srv.server_address[1]
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}", f"[::1]:{real_port}"}
     connect(db_path).close()

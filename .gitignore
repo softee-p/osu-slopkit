@@ -9,3 +9,4 @@ out/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+*.spec

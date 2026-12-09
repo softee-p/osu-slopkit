@@ -4,16 +4,18 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osu-toolkit"
-version = "0.1.0"
-description = "Local-first osu! toolkit: offline dump search, local osu! stable data, practice tools and exports. No shared API keys, no scraping."
+version = "0.2.0"
+description = "Local-first osu! toolkit: exact pp and star rating (rosu-pp), replay analysis, offline dump search, local osu! stable data and exports. No shared API keys, no scraping."
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
-dependencies = []
+dependencies = ["rosu-pp-py==4.0.2"]
 
 [project.optional-dependencies]
 keyring = ["keyring==25.5.0"]
 dev = ["pytest==8.3.4"]
+desktop = ["pywebview[qt]==6.2.1"]
+build = ["pyinstaller==6.22.3"]
 
 [project.scripts]
 osutk = "osutk.cli:main"
