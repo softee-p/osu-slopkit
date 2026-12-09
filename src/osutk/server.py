@@ -11,7 +11,7 @@ from pathlib import Path
 
 from functools import lru_cache
 
-from . import analysis, difficulty, export, lazer, local, mapgen, offline, progress, tools
+from . import analysis, difficulty, export, lazer, library, local, mapgen, offline, progress, share, tools
 from .osufile import parse_osu
 from .replay import parse_osr
 from . import pp as ppmod
@@ -19,7 +19,7 @@ from .store import connect, get_meta
 
 WEB = Path(__file__).parent / "web"
 CSP = ("default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; "
-       "frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+       "frame-ancestors 'self'; base-uri 'none'; form-action 'self'")
 FILTER_KEYS = ["q", "artist", "title", "mapper", "mode", "status", "sort", "desc", "limit", "offset"] + \
               [f"{c}_{e}" for c in offline.RANGES for e in ("min", "max")]
 
@@ -152,6 +152,25 @@ class Handler(BaseHTTPRequestHandler):
             res = tools.make_map(conn, **_mapgen_args(b))
             res.pop("text", None)
             return self._json(res, 201)
+        if path == "/api/collections":
+            op = str(b.get("op") or "")
+            allowed = {"create": ("name", "maps"), "rename": ("name", "new"), "delete": ("name",),
+                       "merge": ("names", "into", "delete_sources"), "add": ("name", "maps"), "remove": ("name", "maps")}
+            if op not in allowed:
+                raise ValueError("op must be create, rename, delete, merge, add or remove")
+            kw = {k: b[k] for k in allowed[op] if k in b}
+            return self._json(library.change_collections(conn, op, bool(b.get("apply")), **kw))
+        if path == "/api/library/cleanup":
+            return self._json(library.cleanup(conn, bool(b.get("apply")), bool(b.get("broken"))))
+        if path == "/api/library/strip":
+            return self._json(library.strip_media(conn, bool(b.get("backgrounds", True)), bool(b.get("videos", True)),
+                                                  b.get("match") or None, bool(b.get("apply"))))
+        if path == "/api/library/undo":
+            return self._json(library.undo(library.osu_dir(conn), str(b.get("batch") or "last"), bool(b.get("apply"))))
+        if path == "/api/share/site":
+            from datetime import datetime as _dt
+            out = tools.db_dir(conn) / "share" / _dt.now().strftime("profile %Y-%m-%d %H%M%S")
+            return self._json(share.export_site(conn, out), 201)
         if path == "/api/drills/make":
             made = tools.make_drills(conn, int(b.get("count") or 3), _num(b.get("rate")), b.get("kind") or None,
                                      _num(b.get("band"), int))
@@ -332,6 +351,30 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"generated": mapgen.list_generated(conn)})
         if path == "/api/lazer":
             return self._json(lazer.status(conn))
+        if path == "/api/library":
+            return self._json(library.library_report(conn))
+        if path == "/api/collections":
+            return self._json({"collections": library.list_collections(conn),
+                               "file": str(library.collection_file(conn))})
+        if path == "/api/overlay/live":
+            bridge = getattr(self.server, "tosu", None)
+            return self._json(bridge.snapshot() if bridge else {"enabled": False})
+        if path in ("/api/share/card.svg", "/api/share/card.png"):
+            card = share.make_card(conn, qs.get("kind", "radar"), qs.get("which"))
+            if path.endswith(".png"):
+                try:
+                    data = card.png()
+                except RuntimeError as e:
+                    raise LookupError(str(e))
+                return self._send(200, data, "image/png", {"Content-Disposition": f"inline; filename={qs.get('kind', 'radar')}-card.png"})
+            return self._send(200, card.svg().encode("utf-8"), "image/svg+xml; charset=utf-8")
+        if path == "/api/share/info":
+            d = progress.gather(conn)
+            return self._json({"png": share.has_png(), "sessions": len(progress.sessions(d)),
+                               "pbs": len(progress.pbs(d)["alerts"]),
+                               "replays": [{"id": r["id"], "title": r.get("title"), "version": r.get("version"), "player": r["player"],
+                                            "played_at": r["played_at"]} for r in local.list_replays(conn) if r.get("map_path")],
+                               "share_dir": str(tools.db_dir(conn) / "share")})
         if path == "/api/overlay":
             return self._json(local.overlay(conn))
         if path == "/export/report.html":
@@ -378,12 +421,16 @@ def _mapgen_args(b: dict) -> dict:
             "engine": "rubberband" if b.get("engine") == "rubberband" else "atempo", "label": (b.get("label") or None)}
 
 
-def make_server(db_path, host="127.0.0.1", port=8727) -> ThreadingHTTPServer:
+def make_server(db_path, host="127.0.0.1", port=8727, tosu_url: str | None = None) -> ThreadingHTTPServer:
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("the web UI only binds to loopback (127.0.0.1)")
     handler = type("BoundHandler", (Handler,), {})
     handler.db_path = db_path
     srv = ThreadingHTTPServer((host, port), handler)
+    srv.tosu = None
+    if tosu_url:  # optional live data from tosu (a separate program the user runs); never our own memory reading
+        from .tosu import TosuBridge
+        srv.tosu = TosuBridge(tosu_url).start()
     srv.seen = set()  # paths requested so far (lets `osutk desktop --smoke` prove the page's JS ran)
     real_port = srv.server_address[1]
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}", f"[::1]:{real_port}"}

@@ -201,3 +201,20 @@ td.chg{color:var(--accent)}
 .calc.c2{grid-template-columns:repeat(2,minmax(0,1fr))}
 svg.radar{max-width:520px}.card h2.gap-top{margin-top:24px}
 table.cmp td.chg.num{color:var(--accent)}
+/* phase 3a */
+.actions{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+label.check{display:flex;align-items:center;gap:8px;color:var(--t2);font-size:14px;cursor:pointer}
+label.check input{width:16px;height:16px;accent-color:var(--accent)}
+ol.list.files li{min-height:30px;padding:4px 0}
+.mono-sm{font:12px/16px var(--mono);color:var(--t2);overflow-wrap:anywhere}
+p.ok{color:var(--t1);font-size:14px}p.err{color:#ff8068;font-size:14px}
+.cards-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}
+img.card-preview{display:block;width:100%;height:auto;border-radius:10px;border:1px solid var(--line)}
+.live-state{display:flex;align-items:center;gap:10px;font-size:14px}
+.live-state .pip{width:8px;height:8px;border-radius:50%;background:var(--t3)}
+.live-state.on .pip{background:#7cff4f}.live-state.wait .pip{background:#f6f05c}
+.live-figs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px}
+.live-figs .v{font:500 24px/1.1 var(--mono);margin-top:6px}
+@media (max-width:900px){.cards-grid,.live-figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.row2.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+@media (max-width:900px){.row2.eq{grid-template-columns:1fr}}

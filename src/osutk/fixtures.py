@@ -283,6 +283,7 @@ def make_all(out: Path) -> dict:
     make_dump(out / "dump")
     make_season(out / "osu_season")
     make_lazer(out / "lazer")
+    make_library(out / "osu_library")
     return md5
 
 
@@ -653,3 +654,54 @@ def _png_1x1() -> bytes:
         return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
     return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
             + chunk(b"IDAT", zlib.compress(b"\x00\xff\x66\xaa\xff")) + chunk(b"IEND", b""))
+
+
+# ---------------------------------------------------------------- Phase 3: a messy library
+def _lib_map(title, set_id, bid, audio="audio.wav", bg=None, video=None) -> str:
+    objs = [f"{100 + i * 30},{150 + (i % 3) * 40},{1000 + i * 400},{5 if i == 0 else 1},0,0:0:0:0:" for i in range(12)]
+    text = _osu_v14(title, "Lib Fixtures", "fixture-bot", "Normal", 0, 4, 4, 5, 6, ["1000,400,4,2,0,60,1,0"], objs,
+                    bid=bid, sid=set_id)
+    ev = "//Background and Video events"
+    if bg:
+        ev += f'\r\n0,0,"{bg}",0,0'
+    if video:
+        ev += f'\r\nVideo,0,"{video}"'
+    return text.replace("//Background and Video events", ev).replace("AudioFilename: audio.wav", f"AudioFilename: {audio}")
+
+
+def make_library(out: Path) -> dict:
+    """A fake osu! folder with typical library problems: a duplicated set (two folders, same .osu),
+    a map without its audio, one with a missing background, an unparsable .osu, an empty leftover folder,
+    a background and a video, and a collection.db with two collections."""
+    out = Path(out)
+    songs = out / "Songs"
+    alpha = _lib_map("Alpha", 900010, 9100010, bg="bg.jpg", video="intro.mp4")
+    noaudio = _lib_map("No Audio", 900011, 9100011, audio="song.mp3", bg="cover.png")
+    nobg = _lib_map("No Background", 900012, 9100012, bg="missing.png")
+    layout = {
+        "900010 Lib Fixtures - Alpha": {"Lib Fixtures - Alpha (fixture-bot) [Normal].osu": alpha},
+        "900010 Lib Fixtures - Alpha (2)": {"Lib Fixtures - Alpha (fixture-bot) [Normal].osu": alpha},
+        "900011 Lib Fixtures - No Audio": {"Lib Fixtures - No Audio (fixture-bot) [Normal].osu": noaudio},
+        "900012 Lib Fixtures - No Background": {"Lib Fixtures - No Background (fixture-bot) [Normal].osu": nobg},
+        "900013 Lib Fixtures - Broken": {"broken.osu": "this is not a beatmap\r\n"},
+    }
+    md5 = {}
+    for folder, files in layout.items():
+        d = songs / folder
+        d.mkdir(parents=True, exist_ok=True)
+        for name, text in files.items():
+            (d / name).write_bytes(text.encode("utf-8"))
+            md5[f"{folder}/{name}"] = hashlib.md5(text.encode("utf-8")).hexdigest()
+        if "No Audio" not in folder:
+            _silent_wav(d / "audio.wav")
+    for folder in ("900010 Lib Fixtures - Alpha", "900010 Lib Fixtures - Alpha (2)", "900011 Lib Fixtures - No Audio"):
+        name = "cover.png" if "No Audio" in folder else "bg.jpg"
+        (songs / folder / name).write_bytes(_png_1x1() if name.endswith(".png") else b"\xff\xd8\xff\xe0fake-jpeg" + b"\x00" * 200)
+    (songs / "900010 Lib Fixtures - Alpha" / "intro.mp4").write_bytes(b"\x00\x00\x00\x18ftypmp42" + b"\x00" * 2000)
+    (songs / "Leftover folder").mkdir(parents=True, exist_ok=True)
+    (songs / "Leftover folder" / "readme.txt").write_text("left behind by a half-deleted set\n")
+    ids = {"alpha": hashlib.md5(alpha.encode()).hexdigest(), "noaudio": hashlib.md5(noaudio.encode()).hexdigest(),
+           "nobg": hashlib.md5(nobg.encode()).hexdigest()}
+    (out / "collection.db").write_bytes(legacydb.write_collections(20240820, [
+        legacydb.Collection("Warmup", [ids["alpha"], ids["noaudio"]]), legacydb.Collection("Tourney", [ids["nobg"]])]))
+    return ids

@@ -13,6 +13,9 @@ A free, open-source, local-first toolkit for osu! players. It works on your own 
 - **Practice tools**: slower or faster copies of a map (with the audio re-timed by ffmpeg), AR/OD/CS/HP changes, one hard section cut into its own difficulty (picked by you, by note density or by where your replays miss), and drills for your weakest pattern (jumps or streams at a BPM).
 - **Progress**: a skill radar, streaks, sessions, tilt warnings in plain words, personal-best alerts and goals.
 - **osu!lazer**: lazer replays with lazer accuracy, classic and standardised score and lazer-mode pp, the `files/` folder, `.osz` and `.osk` exports. (lazer's `client.realm` database itself isn't read; see below.)
+- **Library tools**: find duplicate and broken maps, clean up your Songs folder, remove backgrounds or videos, and manage collections. Everything is a dry run first, files are moved to a quarantine folder instead of deleted, and `undo` puts them back.
+- **Sharing**: cards for a session, a personal best, your skill radar or a replay (SVG or PNG), and a static profile site you can host anywhere. All made on your computer; nothing is uploaded.
+- **Live overlay with tosu (optional)**: if you already run [tosu](https://github.com/tosuapp/tosu), the overlay can show live accuracy, combo, pp and misses from it.
 - **Desktop window**: `osutk desktop` opens the app in its own window instead of a browser tab.
 - **Export**: make a single-file HTML report, a music playlist, a `collection.db` osu! can load, or CSV/JSON files.
 - **User mode (optional)**: sign in with *your own* osu! account and *your own* API app to pull your latest scores now and then.
@@ -226,6 +229,44 @@ osutk lazer skin "exports/My Skin.osk"
 osutk lazer info
 ```
 
+## Library tools
+
+These work on your osu! (stable) folder after `osutk scan`. **Every command is a dry run until you add `--apply`.**
+
+```bash
+osutk library scan                 # set folders, duplicates, broken maps, missing backgrounds/videos, empty folders, media size
+osutk library dupes                # the same .osu in two places, or the same set in two folders (which one is kept and why)
+osutk library broken               # .osu files that don't parse or whose audio file is missing
+osutk library cleanup [--broken]   # empty folders and redundant duplicate folders (+ unparsable .osu with --broken)
+osutk library strip --videos       # backgrounds and/or videos (--backgrounds, --videos, --match "folder text")
+osutk library quarantine           # what's in quarantine
+osutk library undo [BATCH] --apply # put a batch back (default: the last one)
+osutk library backups              # database backups
+osutk library restore collection.db.2026-12-09-101500.bak --apply
+```
+
+- **Nothing is deleted.** Files are moved to `osutk quarantine/<date time> <action>/` inside your osu! folder, with a `manifest.json` that lists where each file came from, its size, why it was moved and its SHA-256. `undo` moves them back. If something new is in a file's old place, undo leaves both alone and tells you.
+- A duplicate folder is only called **redundant** when every difficulty in it is also in the folder that's kept (same MD5). Folders with extra difficulties are shown but never moved.
+- To really free the space, empty the quarantine folder yourself when you're sure.
+- osu! notices moved maps when you press F5 in song select or restart it. The toolkit never writes `osu!.db`.
+
+### Collections
+
+```bash
+osutk collections list
+osutk collections show Warmup
+osutk collections create "Stream practice" 9100010 1234567 --apply    # beatmap ids, MD5s or .osu paths
+osutk collections rename "Stream practice" Streams --apply
+osutk collections add Streams path/to/map.osu --apply
+osutk collections remove Streams 9100010 --apply
+osutk collections merge Warmup Tourney --into "All practice" [--delete-sources] --apply
+osutk collections delete Streams --apply
+osutk collections import friends.json --into "From a friend" --apply   # .db, .json ({name: [md5,...]}) or .csv (collection,md5)
+osutk collections export my-collections.json                           # .db, .json or .csv; never overwrites without --force
+```
+
+Before every write, `collection.db` is copied to `osutk backups/` and the new file is written to a temp file and swapped in, so a crash can't leave half a file. **Close osu! first**: osu! keeps collections in memory and saves its own copy when it closes, which would undo the change. The same tools are on the **Songs and collections** page of the web app, with a preview before every change.
+
 ## The local web app
 
 ```bash
@@ -233,9 +274,30 @@ osutk serve                    # then open http://127.0.0.1:8727
 osutk serve --osu-dir "C:\Users\you\AppData\Local\osu!" --open
 ```
 
-It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, **progress**, **goals**, the overlay, practice, **drills**, **map tools**, **osu!lazer** and exports. Pages that write something (goals, generated maps) only accept requests from the page itself. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
+It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, **progress**, **goals**, the overlay, practice, **drills**, **map tools**, **songs and collections**, **share**, **osu!lazer** and exports. Pages that write something (goals, generated maps, collections, cleanup) only accept requests from the page itself. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
 
 **Stream overlay**: in OBS, add a Browser source with `http://127.0.0.1:8727/overlay`, sized 420 × 140. The background is see-through. It shows your last play and your current session, and checks your `scores.db` every 3 seconds. osu! stable writes a score when a play ends, so the overlay updates after each play, not during it.
+
+**Live overlay with tosu (optional)**: [tosu](https://github.com/tosuapp/tosu) is a separate open-source program that reads live gameplay data; if you already use it, start the toolkit with
+
+```bash
+osutk serve --tosu                 # default ws://127.0.0.1:24050/websocket/v2 (tosu's documented v2 WebSocket)
+osutk tosu status                  # is tosu running? which map?
+osutk tosu watch                   # print live accuracy, combo, pp and misses
+```
+
+While you play, the overlay switches to live accuracy, combo, pp and misses, and back to your last saved score in menus. The toolkit only listens to tosu's WebSocket on your own computer (it refuses any other address). It does not read game memory itself and never will; without tosu, everything works as before.
+
+## Sharing
+
+```bash
+osutk share radar -o radar.png              # also: session, pb, replay; .svg or .png
+osutk share session 1 -o last-but-one.svg   # 0 = latest, 1 = the one before...
+osutk share replay 12 -o replay.png         # replay id from `osutk replay list`
+osutk share site -o my-osu-site             # profile, plays, sessions, replays and cards pages
+```
+
+Cards are 1200 × 630 (the usual size for link previews). SVG needs nothing extra; PNG needs Pillow (`pip install "osu-toolkit[cards]"`). The site is plain HTML and CSS with the cards as files: no scripts, no web fonts, nothing loaded from the internet, so it opens offline and you can put it on any static host (GitHub Pages, Cloudflare, a USB stick). Nothing is uploaded by the toolkit. The **Share** page in the web app previews and downloads the cards and writes the site.
 
 ## Desktop window
 
@@ -330,11 +392,11 @@ If you find something wrong, an issue with a replay or map that shows it is the 
 ## Tests
 
 ```bash
-pip install -e ".[dev]"
+pip install -e ".[dev]"     # includes Pillow for the PNG card tests
 pytest
 ```
 
-The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, lazer scoring and lazer mods, the labelled fallback), the map generator (timings at every speed, cuts, AR/OD maths, unique names and MD5s, BeatmapID 0, never overwriting, real ffmpeg audio checked by duration), stream/jump detection and misses per pattern, sessions, streaks, tilt, personal bests, the radar and goals, lazer replays, lazer accuracy and classic score, the `files/` store, `.osz` zip-path safety and `.osk`, `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
+The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, lazer scoring and lazer mods, the labelled fallback), the map generator (timings at every speed, cuts, AR/OD maths, unique names and MD5s, BeatmapID 0, never overwriting, real ffmpeg audio checked by duration), stream/jump detection and misses per pattern, sessions, streaks, tilt, personal bests, the radar and goals, lazer replays, lazer accuracy and classic score, the `files/` store, `.osz` zip-path safety and `.osk`, `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, the library tools (duplicates, broken maps, every collection change with its backup and atomic write, import/export, cleanup and strip moved to quarantine and undone back to the exact same files, undo refusing to overwrite), the tosu client against a fake tosu on 127.0.0.1 (ping, fragmented frames, v1 and v2 messages, refusing non-local addresses), cards (valid SVG, PNG size, same output every time) and the profile site (every link resolves, no scripts or outside URLs), suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
 
 ## Known limits
 
@@ -346,7 +408,9 @@ The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (
 - `.osu` max combo is worked out from sliders and timing, so it can be off by a little on unusual sliders.
 - In imported dumps, max combo comes from `osu_beatmap_difficulty_attribs` if that file is imported, and otherwise it's estimated.
 - Importing very large dumps is limited by Python's speed: about 3 million rows a minute on the test machine, so a full scores dump with hundreds of millions of rows takes hours. The smaller "top 1000" or "random" dumps import in seconds to minutes.
-- The overlay shows your last finished play, not live gameplay.
+- Without tosu, the overlay shows your last finished play, not live gameplay. Live data needs tosu running.
+- Library tools are for osu! stable's Songs folder. lazer stores maps by hash in `files/` and isn't cleaned up.
+- Moving maps doesn't update `osu!.db` (the toolkit never writes it); osu! picks it up after F5 or a restart.
 
 ## License
 

@@ -1,0 +1,56 @@
+osu file format v14
+
+[General]
+AudioFilename: audio.wav
+AudioLeadIn: 0
+PreviewTime: 0
+Countdown: 0
+SampleSet: Soft
+StackLeniency: 0.7
+Mode: 0
+
+[Editor]
+BeatDivisor: 4
+
+[Metadata]
+Title:No Background
+TitleUnicode:No Background
+Artist:Lib Fixtures
+ArtistUnicode:Lib Fixtures
+Creator:fixture-bot
+Version:Normal
+Source:osu-toolkit fixtures
+Tags:synthetic test
+BeatmapID:9100012
+BeatmapSetID:900012
+
+[Difficulty]
+HPDrainRate:4
+CircleSize:4
+OverallDifficulty:5
+ApproachRate:6
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[Events]
+//Background and Video events
+0,0,"missing.png",0,0
+//Break Periods
+
+[TimingPoints]
+1000,400,4,2,0,60,1,0
+
+
+[HitObjects]
+100,150,1000,5,0,0:0:0:0:
+130,190,1400,1,0,0:0:0:0:
+160,230,1800,1,0,0:0:0:0:
+190,150,2200,1,0,0:0:0:0:
+220,190,2600,1,0,0:0:0:0:
+250,230,3000,1,0,0:0:0:0:
+280,150,3400,1,0,0:0:0:0:
+310,190,3800,1,0,0:0:0:0:
+340,230,4200,1,0,0:0:0:0:
+370,150,4600,1,0,0:0:0:0:
+400,190,5000,1,0,0:0:0:0:
+430,230,5400,1,0,0:0:0:0:

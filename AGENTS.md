@@ -32,9 +32,14 @@ src/osutk/
   progress.py     sessions, streaks, tilt, personal bests, skill radar, goals (pure functions + gather)
   lazer.py        osu!lazer: lazer .osr score data, accuracy/classic score, files/ store, .osz/.osk, realm header
   cli_phase2.py   CLI commands mapgen, drills, progress, goals, lazer
+  library.py      Songs scan (duplicates, broken maps, missing media), collections manager, backups,
+                  quarantine moves with a manifest, undo, cleanup, background/video removal
+  tosu.py         OPTIONAL stdlib WebSocket client for the user's own tosu (loopback only), normalizer, bridge thread
+  share.py        session/PB/radar/replay cards (one vector scene -> SVG, or PNG via Pillow), static profile site
+  cli_phase3.py   CLI commands library, collections, tosu, share
   fixtures.py     generated sample data, maps and replays (`osutk make-fixtures DIR`)
-  web/            index.html, app.js, phase2.js, app.css, overlay.*  (no build step, no CDN)
-tests/            pytest; conftest.py blocks every non-loopback socket
+  web/            index.html, app.js, phase2.js, phase3.js, app.css, overlay.*  (no build step, no CDN)
+tests/            pytest; conftest.py blocks every non-loopback socket; mock_tosu.py is a fake tosu on 127.0.0.1
 fixtures/         committed output of `osutk make-fixtures fixtures`
 packaging/        PyInstaller entry point and build.sh
 docs/             README screenshots
@@ -50,7 +55,8 @@ osutk make-fixtures fixtures            # regenerate committed sample data after
 osutk --db /tmp/t.sqlite import-dump fixtures/dump
 osutk --db /tmp/t.sqlite scan fixtures/osu_install
 osutk --db /tmp/t.sqlite replay analyze "fixtures/osu_install/Replays/<file>.osr"
-osutk --db /tmp/t.sqlite serve --port 18931
+osutk --db /tmp/t.sqlite serve --port 18931            # add --tosu to relay a running tosu to the overlay
+osutk --db /tmp/t.sqlite scan fixtures/osu_library && osutk --db /tmp/t.sqlite library scan   # (copy it to tmp before --apply)
 xvfb-run -a osutk desktop --smoke 3     # headless window check (prints SMOKE OK)
 bash packaging/build.sh                 # one-file build into dist/ (needs a shared-libpython Python)
 ```
@@ -63,6 +69,9 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
 - User-mode tests use a fake osu! server on 127.0.0.1. Keep them mocked.
 - `fixtures.make_season` builds six weeks of plays with one tilted session and replays whose misses sit on jumps;
   `fixtures.make_lazer` builds a fake lazer folder. Tests copy them to tmp before anything writes.
+- `fixtures.make_library` builds a Songs folder with a duplicate set, a missing audio file, a missing background,
+  an unparsable .osu and an empty folder, plus a collection.db. Library tests copy it to tmp.
+- tosu tests use `tests/mock_tosu.py` (WebSocket server on 127.0.0.1 with a ping and a fragmented frame). Never a real tosu.
 - Audio tests run ffmpeg on a generated sine tone and are skipped when ffmpeg is missing.
 
 ## Hard limits (do not cross)
@@ -73,10 +82,19 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
 - No reading game memory, no injecting into the game, nothing that touches anti-cheat. Only files on disk.
 - The web server binds to 127.0.0.1 only and the page CSP blocks outside requests and inline scripts/styles (set styles from JS via `el.style`, never `style=""` attributes, and never use eval).
 - Only permissive-licence dependencies (MIT/BSD/Apache). Test data is generated; don't commit real beatmaps, audio or other people's replays.
-- Never modify or overwrite an existing file in the user's osu! or lazer folders. The only writes allowed there are
-  NEW files from the map generator, inside a NEW folder named `osutk generated - <artist> - <title>` in Songs
-  (`mapgen.generate` raises FileExistsError instead of overwriting). Every generated .osu gets a unique version
-  name, so a unique MD5, and BeatmapID 0. Exports, .osz imports and everything else go next to the database.
+- Never delete anything in the user's osu! or lazer folders, and never overwrite a file there except as below.
+  Allowed writes in the osu! folder:
+  1. NEW files from the map generator, inside a NEW folder named `osutk generated - <artist> - <title>` in Songs
+     (`mapgen.generate` raises FileExistsError instead of overwriting). Every generated .osu gets a unique version
+     name, so a unique MD5, and BeatmapID 0.
+  2. `collection.db` (and `restore` of collection.db/osu!.db/scores.db) through `library.py` only: dry run by default,
+     `library.backup()` into `osutk backups/` first, then an atomic write (temp file + os.replace).
+  3. Moves into `osutk quarantine/<date time> <action>/files/` with a manifest.json (from, to, size, reason, sha256),
+     through `library.quarantine()` only. `library.undo()` moves them back and never overwrites a file that is
+     there again (it reports a conflict and keeps the quarantined copy). Dry run by default everywhere.
+  Nothing writes osu!.db. Exports, .osz imports, the share site and everything else go next to the database.
+- tosu is optional and is a separate program the user runs. Only connect to its documented local WebSocket
+  (`ws://127.0.0.1:24050/websocket/v2` or `/ws`), loopback only (`tosu.check_url`). Never add our own memory reader.
 - Never read lazer's client.realm beyond its 24-byte header. Lazer data comes from exports and the files/ store.
 - Server writes are POST only, need `X-Osutk: 1`, a JSON body and a same-origin Origin; keep that check.
 
