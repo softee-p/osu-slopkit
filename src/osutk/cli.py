@@ -92,13 +92,16 @@ def _pp_kw(a) -> dict:
     kw = {"mods": a.mods or 0}
     if a.acc is not None:
         kw["acc"] = a.acc / 100 if a.acc > 1 else a.acc
-    for k in ("misses", "combo", "n300", "n100", "n50", "n_geki", "n_katu"):
+    for k in ("misses", "combo", "n300", "n100", "n50", "n_geki", "n_katu", "slider_end_hits", "large_tick_hits",
+              "small_tick_hits"):
         if getattr(a, k) is not None:
             kw[k] = getattr(a, k)
     if a.clock_rate:
         kw["clock_rate"] = a.clock_rate
     if a.mode:
         kw["mode"] = a.mode
+    if a.lazer:
+        kw["lazer"] = True
     return kw
 
 
@@ -114,7 +117,8 @@ def _print_pp(est, label):
     stars = f"{est['stars']:.2f}" if est.get("stars") is not None else "?"
     extra = f"  AR {est['ar']}  OD {est['od']}  CS {est['cs']}  HP {est['hp']}  x{est['clock_rate']}" if est.get("ar") is not None else ""
     print(f"{stars} stars +{mods}  max combo {est.get('max_combo')}{extra}")
-    print(f"engine: {est['engine']}" + (f" ({est.get('reason')})" if est.get("approximate") else ""))
+    print(f"engine: {est['engine']}" + (f" ({est.get('reason')})" if est.get("approximate") else "")
+          + ("  scoring: lazer" if est.get("lazer") else ""))
     if est.get("approximate"):
         print(f"note: {ppmod.FORMULA_LABEL}")
     return 0
@@ -389,7 +393,8 @@ def cmd_user(a, conn):
 def cmd_fixtures(a, conn):
     from .fixtures import make_all
     md5 = make_all(Path(a.out))
-    print(f"wrote synthetic fixtures to {a.out} ({len(md5)} .osu files, osu!.db, scores.db, collection.db, dump/*.sql)")
+    print(f"wrote synthetic fixtures to {a.out}: osu_install/ ({len(md5)} .osu files, osu!.db, scores.db, collection.db, "
+          f"replays), dump/*.sql, osu_season/ (six weeks of plays and replays) and lazer/ (a fake lazer folder)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -413,6 +418,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--acc", type=float, help="accuracy, e.g. 98.5"); s.add_argument("--misses", type=int); s.add_argument("--combo", type=int)
     s.add_argument("--n300", type=int); s.add_argument("--n100", type=int); s.add_argument("--n50", type=int)
     s.add_argument("--geki", type=int, dest="n_geki", help="gekis (mania: MAX/320s)"); s.add_argument("--katu", type=int, dest="n_katu", help="katus (mania: 200s)")
+    s.add_argument("--lazer", action="store_true", help="score like osu!lazer (slider ends and ticks count)")
+    s.add_argument("--slider-ends", type=int, dest="slider_end_hits", help="lazer: slider ends hit")
+    s.add_argument("--large-ticks", type=int, dest="large_tick_hits", help="lazer: slider ticks/repeats hit")
+    s.add_argument("--small-ticks", type=int, dest="small_tick_hits", help="lazer: small ticks hit")
     g = s.add_argument_group("fallback only (no map)")
     g.add_argument("--stars", type=float); g.add_argument("--max-combo", type=int); g.add_argument("--objects", type=int)
     g.add_argument("--od", type=float, default=8.0); g.add_argument("--ar", type=float, default=9.0)
@@ -475,6 +484,9 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keyring", action="store_true", help="keep the short-lived token in your OS keyring")
     s.add_argument("--no-browser", action="store_true"); s.set_defaults(fn=cmd_user)
 
+    from . import cli_phase2
+    cli_phase2.register(sub)
+
     s = sub.add_parser("make-fixtures", help="write synthetic sample data")
     s.add_argument("out"); s.set_defaults(fn=cmd_fixtures)
     return p
@@ -484,10 +496,16 @@ def main(argv=None) -> int:
     a = build_parser().parse_args(argv)
     if getattr(a, "source", "x") is None and a.cmd == "export" and a.kind != "report":
         a.source = "dump" if a.kind != "playlist" else "local"
+    from .cli_phase2 import check
+    try:
+        check(a)
+    except ValueError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     conn = connect(a.db)
     try:
         rc = a.fn(a, conn)
-    except (LookupError, ValueError, FileNotFoundError) as e:
+    except (LookupError, ValueError, FileNotFoundError, FileExistsError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

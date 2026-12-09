@@ -12,6 +12,13 @@ const ICONS = {
   gauge: '<path d="m12 14 4-4"/><path d="M3.34 19a10 10 0 1 1 17.32 0"/>',
   play: '<circle cx="12" cy="12" r="10"/><path d="m10 8 6 4-6 4z"/>',
   split: '<path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/>',
+  trend: '<path d="M22 7 13.5 15.5 8.5 10.5 2 17"/><path d="M16 7h6v6"/>',
+  flag: '<path d="M4 15s1-1 4-1 5 2 8 2 4-1 4-1V3s-1 1-4 1-5-2-8-2-4 1-4 1z"/><path d="M4 22v-7"/>',
+  crosshair: '<circle cx="12" cy="12" r="10"/><path d="M22 12h-4"/><path d="M6 12H2"/><path d="M12 6V2"/><path d="M12 22v-4"/>',
+  scissors: '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
+  layers: '<path d="m12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
+  x: '<path d="M18 6 6 18"/><path d="m6 6 12 12"/>',
+  plus: '<path d="M5 12h14"/><path d="M12 5v14"/>',
   file: '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/>',
 };
 const icon = n => `<svg class="ic" viewBox="0 0 24 24" aria-hidden="true">${ICONS[n] || ""}</svg>`;
@@ -48,6 +55,7 @@ async function api(path, params = {}) {
 function paint(root = main) {
   root.querySelectorAll("[data-stars]").forEach(el => { const v = el.dataset.stars; el.style.background = starColor(v === "" ? null : Number(v)); });
   root.querySelectorAll("i[data-icon]").forEach(el => { el.innerHTML = icon(el.dataset.icon); });
+  root.querySelectorAll("[data-w]").forEach(el => { el.style.width = Math.max(0, Math.min(100, Number(el.dataset.w))) + "%"; });
 }
 function page(title, sub, right = "") {
   return `<header class="page-head"><div><h1>${esc(title)}</h1>${sub ? `<p>${esc(sub)}</p>` : ""}</div>${right}</header>`;
@@ -594,7 +602,7 @@ async function viewExport() {
   pl.addEventListener("change", upd); upd(); paint();
 }
 
-const VIEWS = {search: viewSearch, pp: viewPP, replays: viewReplays, recommend: viewRecommend, stats: viewStats, plays: viewPlays, practice: viewPractice, overlay: viewOverlay, export: viewExport};
+const VIEWS = window.OSUTK_VIEWS = {search: viewSearch, pp: viewPP, replays: viewReplays, recommend: viewRecommend, stats: viewStats, plays: viewPlays, practice: viewPractice, overlay: viewOverlay, export: viewExport};
 async function route() {
   const [v, ...args] = (location.hash || "#search").slice(1).split("/");
   const nav = {replay: "replays", compare: "replays"}[v] || v;
@@ -603,6 +611,7 @@ async function route() {
     if (v === "pp" && args[0]) { state.ppPick = args[0]; state.ppMods = (args[1] || "").match(/../g) || []; if (/^[0-9a-f]{32}$/.test(args[0])) state.source = "local"; }
     if (v === "replay") await viewReplay(args[0]);
     else if (v === "compare") await viewCompare(args[0], args[1]);
+    else if (window.OSUTK_ROUTES && window.OSUTK_ROUTES[v]) await window.OSUTK_ROUTES[v](args);
     else await (VIEWS[v] || viewSearch)();
   } catch (e) { main.innerHTML = page("Something went wrong", "") + `<p class="err">${esc(e.message)}</p>`; }
 }
@@ -618,4 +627,4 @@ async function boot() {
   window.addEventListener("hashchange", route);
   route();
 }
-boot();
+window.addEventListener("DOMContentLoaded", boot);

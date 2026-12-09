@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osu-toolkit"
-version = "0.2.0"
+version = "0.3.0"
 description = "Local-first osu! toolkit: exact pp and star rating (rosu-pp), replay analysis, offline dump search, local osu! stable data and exports. No shared API keys, no scraping."
 readme = "README.md"
 license = { text = "MIT" }

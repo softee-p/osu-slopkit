@@ -281,6 +281,8 @@ def make_all(out: Path) -> dict:
     md5 = make_install(out / "osu_install")
     make_replays(out / "osu_install")
     make_dump(out / "dump")
+    make_season(out / "osu_season")
+    make_lazer(out / "lazer")
     return md5
 
 
@@ -439,3 +441,215 @@ def make_replays(install: Path) -> dict:
     m, tm = make_mania_replay(mania_map(), PLAYER, seed=3)
     (out / "fixture_player - Test Pattern - Square Wave [Keys] (2026-10-21) OsuMania.osr").write_bytes(write_osr(m))
     return {"a": ta, "b": tb, "mania": tm}
+
+
+# ---------------------------------------------------------------- Phase 2: patterns, a season of plays, lazer
+def tone_wav(path: Path, seconds: float = 3.0, freq: float = 440.0, rate: int = 22050):
+    """A short sine tone (so audio speed changes can be measured)."""
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(rate)
+        w.writeframes(b"".join(struct.pack("<h", int(8000 * _math.sin(2 * _math.pi * freq * i / rate)))
+                               for i in range(int(rate * seconds))))
+
+
+def pattern_map() -> str:
+    """180 BPM osu!standard map with known patterns, repeated 3 times:
+    a 16-note 1/4 stream (25 px spacing), then 12 jumps at 1/2 (300+ px spacing)."""
+    beat = 1000 / 3
+    objs, t = [], 1000.0
+    for rep in range(3):
+        for i in range(16):  # stream
+            a = i * _math.pi / 10
+            x, y = int(256 + 80 * _math.cos(a)), int(192 + 80 * _math.sin(a))
+            objs.append(f"{x},{y},{round(t)},{5 if i == 0 else 1},0,0:0:0:0:")
+            t += beat / 4
+        t += beat
+        corners = [(96, 96), (416, 288), (416, 96), (96, 288)]
+        for i in range(12):  # jumps
+            x, y = corners[i % 4]
+            objs.append(f"{x},{y},{round(t)},{5 if i == 0 else 1},0,0:0:0:0:")
+            t += beat / 2
+        t += beat * 2
+    return _osu_v14("Pattern Lab", "osutk Fixtures", "fixture-bot", "Drills", 0, 5, 4, 8, 9,
+                    ["1000,333.333333333333,4,2,0,60,1,0"], objs, bid=9100006, sid=900004)
+
+
+def endurance_map() -> str:
+    """A long (about 2:40) 160 BPM map of 1/2 notes with 1/4 bursts: stamina material."""
+    beat = 60000 / 160
+    objs, t = [], 1000.0
+    for bar in range(200):
+        for i in range(4):
+            a = (bar * 4 + i) * 0.7
+            x, y = int(256 + 160 * _math.cos(a)), int(192 + 120 * _math.sin(a))
+            objs.append(f"{x},{y},{round(t)},{5 if i == 0 else 1},0,0:0:0:0:")
+            t += beat / 2
+        if bar % 4 == 3:
+            for i in range(4):
+                objs.append(f"{256 + i * 12},{192 + i * 6},{round(t)},1,0,0:0:0:0:")
+                t += beat / 4
+    return _osu_v14("Long Haul", "osutk Fixtures", "fixture-bot", "Endurance", 0, 5, 4, 7, 8,
+                    [f"1000,{beat},4,2,0,60,1,0"], objs, bid=9100007, sid=900005)
+
+
+def _map_objects(text: str) -> int:
+    from .osufile import parse_osu
+    bm = parse_osu(text.encode("utf-8"))
+    return len(bm.hit_objects), bm.max_combo()
+
+
+def make_season(out: Path, end: datetime | None = None, seed: int = 42) -> dict:
+    """A fake osu! folder with about six weeks of plays for progress tracking and drills:
+    steady improvement, PBs, one tilted session (dropping accuracy and a retry spike), and replays
+    on the pattern map whose misses sit on the jumps (so the weakest pattern is "jumps")."""
+    from .replay import write_osr
+    rng = random.Random(seed)
+    out = Path(out)
+    end = end or datetime(2026, 12, 8, 13, 0, tzinfo=timezone.utc)
+    sets = {
+        "pattern": ("900004 osutk Fixtures - Pattern Lab", "osutk Fixtures - Pattern Lab (fixture-bot) [Drills].osu", pattern_map()),
+        "endurance": ("900005 osutk Fixtures - Long Haul", "osutk Fixtures - Long Haul (fixture-bot) [Endurance].osu", endurance_map()),
+        "analysis": ("900003 osutk Fixtures - Replay Study", "osutk Fixtures - Replay Study (fixture-bot) [Analysis].osu", replay_map()),
+        "hard": ("900001 osutk Fixtures - Metronome Study", "osutk Fixtures - Metronome Study (fixture-bot) [Hard].osu", hard_map()),
+        "easy": ("900001 osutk Fixtures - Metronome Study", "osutk Fixtures - Metronome Study (fixture-bot) [Easy].osu", easy_map()),
+    }
+    md5, info = {}, {}
+    for k, (folder, fn, text) in sets.items():
+        d = out / "Songs" / folder
+        d.mkdir(parents=True, exist_ok=True)
+        (d / fn).write_bytes(text.encode("utf-8"))
+        if not (d / "audio.wav").exists():
+            tone_wav(d / "audio.wav", 3.0)
+        md5[k] = hashlib.md5(text.encode("utf-8")).hexdigest()
+        info[k] = _map_objects(text)
+    replays_dir = out / "Replays"
+    replays_dir.mkdir(parents=True, exist_ok=True)
+    start = end - timedelta(days=41)
+    scores = []
+
+    def add(k, when, n100, n50, miss, combo=None, mods=0, rmd5=None):
+        total, maxc = info[k]
+        n300 = max(0, total - n100 - n50 - miss)
+        combo = combo if combo is not None else (maxc if miss == 0 else max(1, int(maxc * rng.uniform(0.25, 0.8))))
+        scores.append(legacydb.Score(0, 20240820, md5[k], PLAYER, rmd5 or hashlib.md5(f"s{len(scores)}".encode()).hexdigest(),
+                                     n300, n100, n50, 0, 0, miss, 10000 * n300 + 3000 * n100, combo,
+                                     miss == 0 and combo >= maxc, mods, datetime_to_ticks(when), 0))
+
+    day = 0
+    while day <= 41:
+        d0 = start + timedelta(days=day)
+        if day in (12, 13, 26) or (day % 9 == 8):  # rest days break streaks
+            day += 1
+            continue
+        skill = day / 41  # 0 -> 1 over the season
+        n_plays = rng.randint(2, 5)
+        t = d0.replace(hour=11, minute=0) + timedelta(minutes=rng.randint(0, 40))
+        for _ in range(n_plays):
+            k = rng.choice(["hard", "analysis", "pattern", "easy", "hard", "endurance"] if day > 10 else ["easy", "hard", "analysis", "endurance"])
+            total = info[k][0]
+            miss_p = max(0.0, 0.05 - 0.035 * skill) * (1.6 if k == "endurance" else 1)
+            miss = sum(1 for _ in range(total) if rng.random() < miss_p)
+            n100 = sum(1 for _ in range(total) if rng.random() < 0.09 - 0.05 * skill)
+            add(k, t, n100, 0, miss)
+            t += timedelta(minutes=rng.randint(3, 9))
+        if day == 6:  # a second session the same day, after a long gap
+            t += timedelta(hours=3)
+            for _ in range(3):
+                add("easy", t, 1, 0, 0)
+                t += timedelta(minutes=4)
+        day += 1
+    # the tilted session, two days before the end
+    t = (end - timedelta(days=2)).replace(hour=12, minute=0)
+    for n100, miss in [(1, 0), (2, 0), (1, 0), (2, 1), (2, 0), (3, 1)]:
+        add("hard", t, n100, 0, miss)
+        t += timedelta(minutes=5)
+    for n100, miss in [(4, 2), (5, 2), (5, 3), (6, 3), (6, 4)]:  # retry spike on one map, getting worse
+        add("analysis", t, n100 + 3, 1, miss)
+        t += timedelta(minutes=2)
+    for n100, miss in [(6, 3), (7, 3), (7, 4)]:
+        add("hard", t, n100, 1, miss)
+        t += timedelta(minutes=4)
+    # replays on the pattern map: aim misses on jumps, a tap miss in a stream; UR improves over time
+    from .osufile import parse_osu
+    pbm = parse_osu(pattern_map().encode("utf-8"))
+    pats = __import__("osutk.drills", fromlist=["find_patterns"]).find_patterns(pbm)
+    jumps = [i for p in pats if p["kind"] == "jump" for i in range(p["first"], p["last"] + 1)]
+    streams = [i for p in pats if p["kind"] == "stream" for i in range(p["first"], p["last"] + 1)]
+    truths = []
+    for j in range(6):
+        when = start.replace(hour=0) + timedelta(days=14 + j * 5, hours=12, minutes=30)
+        aim = tuple(rng.sample(jumps, 4 - j // 2))
+        tap = (rng.choice(streams),) if j % 2 == 0 else ()
+        rp, truth = make_std_replay(pattern_map(), PLAYER, mu=3, sigma=22 - j * 2, seed=100 + j, aim_miss=aim,
+                                    tap_no_press=tap)
+        rp.timestamp = datetime_to_ticks(when)
+        rp.replay_md5 = hashlib.md5(f"season-replay{j}".encode()).hexdigest()
+        c = truth["counts"]
+        scores.append(legacydb.Score(0, 20240820, md5["pattern"], PLAYER, rp.replay_md5, c["300"], c["100"], c["50"], 0, 0,
+                                     c["miss"], 12345 * c["300"], rp.max_combo, c["miss"] == 0, 0, rp.timestamp, 0))
+        (replays_dir / f"{PLAYER} - osutk Fixtures - Pattern Lab [Drills] ({when:%Y-%m-%d}) Osu.osr").write_bytes(write_osr(rp))
+        truths.append(truth)
+    scores.sort(key=lambda s: s.timestamp)
+    (out / "scores.db").write_bytes(legacydb.write_scores(20240820, scores))
+    return {"md5": md5, "plays": len(scores), "replay_truths": truths, "end": end.isoformat()}
+
+
+def make_lazer(out: Path) -> dict:
+    """A fake osu!lazer data folder: files/ hash store (SHA-256 names) with .osu files, an audio file
+    and a lazer-format replay, a placeholder client.realm, and exports/ with an .osz and an .osk."""
+    import zipfile
+    from .replay import lazer_blob, write_osr
+    out = Path(out)
+
+    def store(data: bytes) -> Path:
+        h = hashlib.sha256(data).hexdigest()
+        p = out / "files" / h[0] / h[:2] / h
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(data)
+        return p
+
+    maps = {"pattern": pattern_map().encode("utf-8"), "analysis": replay_map().encode("utf-8")}
+    paths = {k: store(v) for k, v in maps.items()}
+    wav = out / "_tmp.wav"
+    _silent_wav(wav)
+    store(wav.read_bytes())
+    wav.unlink()
+    rp, truth = make_std_replay(replay_map(), "lazer_player", mu=-2, sigma=14, seed=77, aim_miss=(12,), mods=8)
+    rp.version = 30000016
+    c = truth["counts"]
+    info = {"online_id": -1, "mods": [{"acronym": "HD"}],
+            "statistics": {"great": c["300"], "ok": c["100"], "meh": c["50"], "miss": c["miss"],
+                           "slider_tail_hit": 15, "large_tick_hit": 0},
+            "maximum_statistics": {"great": c["300"] + c["100"] + c["50"] + c["miss"], "slider_tail_hit": 16, "large_tick_hit": 0},
+            "client_version": "2026.1201.0-lazer", "rank": "A", "user_id": -1, "total_score_without_mods": 905000,
+            "pauses": []}
+    rp.score = 951000
+    rp.lazer_blob = lazer_blob(info)
+    rp.timestamp = datetime_to_ticks(datetime(2026, 12, 1, 18, 30, tzinfo=timezone.utc))
+    rpath = store(write_osr(rp))
+    # client.realm: a placeholder with a Realm-style header only (16 bytes of top refs, "T-DB", versions)
+    (out / "client.realm").write_bytes(b"\x00" * 16 + b"T-DB" + bytes([24, 24, 0, 0]) + b"\x00" * 40)
+    exp = out / "exports"
+    exp.mkdir(parents=True, exist_ok=True)
+    (exp / "lazer_player playing Replay Study (Analysis).osr").write_bytes(write_osr(rp))
+    tone = out / "_tone.wav"
+    tone_wav(tone, 3.0)
+    with zipfile.ZipFile(exp / "osutk Fixtures - Pattern Lab.osz", "w") as z:
+        z.writestr("osutk Fixtures - Pattern Lab (fixture-bot) [Drills].osu", maps["pattern"])
+        z.write(tone, "audio.wav")
+    tone.unlink()
+    with zipfile.ZipFile(exp / "Quiet Graphite.osk", "w") as z:
+        z.writestr("skin.ini", "[General]\r\nName: Quiet Graphite\r\nAuthor: fixture-bot\r\nVersion: 2.7\r\n\r\n[Colours]\r\nCombo1: 255,102,170\r\n")
+        z.writestr("hitcircle.png", _png_1x1())
+        z.writestr("cursor.png", _png_1x1())
+    return {"maps": {k: str(v) for k, v in paths.items()}, "replay": str(rpath), "truth": truth, "info": info}
+
+
+def _png_1x1() -> bytes:
+    import zlib
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d) & 0xffffffff)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 6, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(b"\x00\xff\x66\xaa\xff")) + chunk(b"IEND", b""))

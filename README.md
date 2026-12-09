@@ -10,6 +10,9 @@ A free, open-source, local-first toolkit for osu! players. It works on your own 
 - **Replay analysis**: open your `.osr` replays to see hit errors and unstable rate, which misses were aim and which were tap, a cursor heatmap, and a side-by-side comparison of two plays, on a scrubbable timeline.
 - **Offline mode**: load the public data dumps from [data.ppy.sh](https://data.ppy.sh) into a local database, then search maps, get pp numbers, get map suggestions and see stats.
 - **Local mode**: read your own osu! (stable) folder (your Songs, Replays, `scores.db`, `collection.db` and `osu!.db`) to see your play history, practice suggestions and a stream overlay.
+- **Practice tools**: slower or faster copies of a map (with the audio re-timed by ffmpeg), AR/OD/CS/HP changes, one hard section cut into its own difficulty (picked by you, by note density or by where your replays miss), and drills for your weakest pattern (jumps or streams at a BPM).
+- **Progress**: a skill radar, streaks, sessions, tilt warnings in plain words, personal-best alerts and goals.
+- **osu!lazer**: lazer replays with lazer accuracy, classic and standardised score and lazer-mode pp, the `files/` folder, `.osz` and `.osk` exports. (lazer's `client.realm` database itself isn't read; see below.)
 - **Desktop window**: `osutk desktop` opens the app in its own window instead of a browser tab.
 - **Export**: make a single-file HTML report, a music playlist, a `collection.db` osu! can load, or CSV/JSON files.
 - **User mode (optional)**: sign in with *your own* osu! account and *your own* API app to pull your latest scores now and then.
@@ -125,6 +128,104 @@ In the web app the **Replays** page shows a timeline of every hit error with mis
 
 **Other modes are best effort.** mania: note heads per column are timed (hold-note releases aren't checked). taiko: hits are timed, but drum colour (don or kat) isn't checked, and drumrolls and swells are skipped. catch: only the heatmap; no timing analysis. Spinners and slider ends/ticks are not judged in any mode, so the re-judged counts can differ slightly from what osu! showed. The replay's own hit counts from osu! are always shown next to them.
 
+## Practice tools
+
+Make practice copies of any map you have locally. The original files are never changed: each copy is a new `.osu`
+in a new folder named `osutk generated - <artist> - <title>` inside your Songs folder (press F5 in song select).
+Every copy gets its own difficulty name (so its own MD5) and `BeatmapID: 0`, so it never claims to be a ranked map.
+
+```bash
+osutk mapgen <map.osu | md5 | beatmap id> --rate 0.8              # slower, pitch kept (ffmpeg atempo)
+osutk mapgen 9100006 --rate 1.2 --no-keep-pitch                   # faster, pitch follows like NC
+osutk mapgen 9100006 --rate 1.3 --scale-ar --scale-od             # AR/OD change with speed, like DT
+osutk mapgen 9100006 --ar 9.5 --od 8 --cs 4.2 --hp 5              # settings only, same audio
+osutk mapgen 9100006 --cut 1:02-1:20                              # one section as its own difficulty
+osutk mapgen 9100006 --cut-auto misses --length 20                # the 20 s where your replays miss most
+osutk mapgen 9100006 --cut-auto density                           # the densest 20 s
+osutk mapgen ... --dry-run                                        # show what would be written
+```
+
+- Speed changes rewrite every time in the file (objects, slider/spinner/hold ends, timing points, breaks, preview
+  point) and render a new mp3 with ffmpeg (`atempo`, or `rubberband` when your ffmpeg has it; `--no-keep-pitch`
+  uses `asetrate` so the pitch moves with the speed). ffmpeg must be installed; without it only non-speed changes work.
+- By default AR and OD keep their number at the new speed (so they feel the same in milliseconds of the new song
+  time). `--scale-ar`/`--scale-od` give the DT/HT feel instead.
+- Background images are copied; videos and storyboards are dropped from copies.
+
+### Drills
+
+`osutk drills` finds your weakest pattern from your replays and points you at sections to practise.
+
+- A **stream** is 5 or more notes in a row, each at most about 1/4 beat apart (≤ 1.15 × beat/4) and less than
+  2.2 circle radii apart. A **jump** is 3 or more gaps of about 1/2 beat (0.85 × beat/2 to 1.1 beat) with at least
+  2.5 circle radii between notes. BPM is taken from the actual gaps.
+- Each miss from replay analysis is placed in the pattern it happened in, and miss rates are counted per pattern
+  and 20-BPM band (aim misses and tap misses are kept apart).
+- The plan lists sections of that pattern in your maps, closest to that BPM first. `osutk drills --make 3 --rate 0.9`
+  cuts them into drill difficulties (slower first is a good way to build up).
+
+### Session goals
+
+`osutk goals add plays 20 --period week`, `goals add avg_acc 97 --period session`, `goals add fc 3 --period day`,
+`goals add pp_play 200`, `goals add ur_below 110`, `goals add streak_days 14`. Periods: session, day, week, all.
+`osutk goals` shows progress. Goals live in your local database only.
+
+## Progress tracking
+
+`osutk progress [radar|sessions|streaks|tilt|pbs]` and the Progress page. It reads your scores.db plays (pp from
+rosu-pp) and adds unstable rate from your replays; replays without a matching score (for example lazer exports)
+count as plays too. Days and times use your computer's time zone.
+
+### Progress: how the numbers are made
+
+These are rough guides from your own plays, not official numbers.
+
+- **Sessions.** A new session starts after more than 30 minutes without a play.
+- **Streaks.** Days in a row with at least one play. Today or yesterday keeps the current streak alive.
+- **Tilt.** Checked inside each session, explained in plain words:
+  - accuracy drop: the average of 5 plays in a row falls at least 2.5 points below the session's first 5 plays;
+  - retry spike: the same map 4+ times within 15 minutes without beating the first try;
+  - timing drift: the last two replays' unstable rate is at least 15% above the first two.
+- **Personal bests.** A new best on a map (by pp when the map file is there, else by accuracy) and new overall
+  highest-pp plays. Alerts show the last 7 days. The first play on a map is not an alert.
+- **Skill radar** (0 to 100 per axis):
+  - aim and speed: the weighted top 20 of rosu-pp's aim and speed pp of your plays (weights 0.95^i), on a log scale
+    where 400 pp is 100;
+  - accuracy: average accuracy mapped 80% → 0 and 100% → 100, averaged with replay UR mapped 250 → 0 and 70 → 100;
+  - consistency: 60% from the share of plays with at most one miss, 40% from how tight your accuracy is
+    (100 minus 10 × the standard deviation in points);
+  - stamina: the longest map you cleared with 94%+ and at most 2 misses (300 s = 100), averaged with how your
+    accuracy on maps of 2 minutes and more compares to shorter maps.
+
+## osu!lazer
+
+Honest status, checked in December 2026:
+
+- **client.realm is not read.** It is a Realm database. There is no maintained Python reader (MongoDB deprecated
+  the Realm SDKs in 2024) and the file format is an undocumented binary tree, so writing a reader would be guesswork,
+  and a Node or .NET bridge is too heavy for this tool. The toolkit only reads its 24-byte header to confirm it.
+- **Works:**
+  - lazer `.osr` replays (version 30000000+): header, frames and the extra lazer score data (mods with settings,
+    full hit statistics, maximum statistics, client version). They also work in the replay pages.
+  - lazer accuracy (lazer's own rule: base score of every judgement, slider ends and ticks included), the
+    standardised score and the classic score converted from it.
+  - pp with rosu-pp's lazer mode (slider ends and ticks counted, mods with settings like DT 1.2x) next to stable pp.
+    `osutk pp --file map.osu --lazer --slider-ends N --large-ticks N`.
+  - the `files/` hash store: beatmaps and replays are recognised by their content and indexed; replays are matched
+    to beatmaps by the beatmap MD5.
+  - `.osz` import (`osutk lazer import-osz`, unpacked into a library folder next to the database, with zip-path
+    checks) and `.osk` skin inspection.
+- **Partly:** maps from the hash store have no audio or background (their file names are only in client.realm),
+  so speed-changed copies need an `.osz` export. Scores that were never saved as a replay are only in client.realm.
+
+```bash
+osutk lazer scan ~/.local/share/osu        # Windows: %AppData%\osu   macOS: ~/Library/Application Support/osu
+osutk lazer replay "exports/player playing Map (Diff).osr"
+osutk lazer import-osz "exports/Artist - Title.osz"
+osutk lazer skin "exports/My Skin.osk"
+osutk lazer info
+```
+
 ## The local web app
 
 ```bash
@@ -132,7 +233,7 @@ osutk serve                    # then open http://127.0.0.1:8727
 osutk serve --osu-dir "C:\Users\you\AppData\Local\osu!" --open
 ```
 
-It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, practice, the overlay and exports. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
+It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, **progress**, **goals**, the overlay, practice, **drills**, **map tools**, **osu!lazer** and exports. Pages that write something (goals, generated maps) only accept requests from the page itself. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
 
 **Stream overlay**: in OBS, add a Browser source with `http://127.0.0.1:8727/overlay`, sized 420 × 140. The background is see-through. It shows your last play and your current session, and checks your `scores.db` every 3 seconds. osu! stable writes a score when a play ends, so the overlay updates after each play, not during it.
 
@@ -233,13 +334,15 @@ pip install -e ".[dev]"
 pytest
 ```
 
-The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, the labelled fallback), `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
+The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, lazer scoring and lazer mods, the labelled fallback), the map generator (timings at every speed, cuts, AR/OD maths, unique names and MD5s, BeatmapID 0, never overwriting, real ffmpeg audio checked by duration), stream/jump detection and misses per pattern, sessions, streaks, tilt, personal bests, the radar and goals, lazer replays, lazer accuracy and classic score, the `files/` store, `.osz` zip-path safety and `.osk`, `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
 
 ## Known limits
 
 - pp is exact (rosu-pp, stable scoring) only when the `.osu` file is available; otherwise it's the labelled rough fallback, for osu!standard only.
 - Replay analysis is complete for osu!standard circles and slider heads; mania and taiko are best effort and catch has no timing analysis (see above).
-- osu!lazer isn't supported (it stores data in a different database format). Only osu! stable files are read.
+- osu!lazer's `client.realm` database isn't read (see the osu!lazer section); lazer works through replays, exports and the `files/` folder.
+- Speed-changed copies need ffmpeg and the map's audio file.
+- The radar, tilt and drill rules are simple heuristics, written out above. They are a guide, not a rating.
 - `.osu` max combo is worked out from sliders and timing, so it can be off by a little on unusual sliders.
 - In imported dumps, max combo comes from `osu_beatmap_difficulty_attribs` if that file is imported, and otherwise it's estimated.
 - Importing very large dumps is limited by Python's speed: about 3 million rows a minute on the test machine, so a full scores dump with hundreds of millions of rows takes hours. The smaller "top 1000" or "random" dumps import in seconds to minutes.

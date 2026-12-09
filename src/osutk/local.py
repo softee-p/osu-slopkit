@@ -99,44 +99,57 @@ def load_osudb(conn, path: Path, force=False) -> int | None:
 
 
 def scan_songs(conn, songs: Path) -> dict:
+    files = []
+    for root, _dirs, fns in os.walk(songs):
+        files += [Path(root) / fn for fn in fns if fn.lower().endswith(".osu")]
+    return index_osu_files(conn, files, scope=songs)
+
+
+def _under(path: str, scope) -> bool:
+    if scope is None:
+        return True
+    s = str(scope).rstrip("/\\")
+    return path == s or path.startswith(s + os.sep) or path.startswith(s + "/")
+
+
+def index_osu_files(conn, files, scope=None, audio_known: bool = True) -> dict:
+    """Index .osu files into local_beatmaps. Only entries under `scope` can be removed as gone.
+    audio_known=False is for lazer's hash store, where the audio file's name is not recoverable."""
     seen, parsed, skipped, errors = set(), 0, 0, []
     # A file scanned before rosu-pp was available has no star rating yet: read it again once rosu-pp is there.
     known = {r["file"]: (r["size"], r["mtime_ns"]) if (r["stars"] is not None or not difficulty.HAVE_ROSU) else None
-             for r in conn.execute("SELECT file, size, mtime_ns, stars FROM local_beatmaps")}
-    for root, _dirs, files in os.walk(songs):
-        for fn in files:
-            if not fn.lower().endswith(".osu"):
-                continue
-            p = Path(root) / fn
-            key = str(p)
-            seen.add(key)
-            st = p.stat()
-            if known.get(key) == (st.st_size, st.st_mtime_ns):
-                skipped += 1
-                continue
+             for r in conn.execute("SELECT file, size, mtime_ns, stars FROM local_beatmaps") if _under(r["file"], scope)}
+    for p in files:
+        p = Path(p)
+        key = str(p)
+        seen.add(key)
+        st = p.stat()
+        if known.get(key) == (st.st_size, st.st_mtime_ns):
+            skipped += 1
+            continue
+        try:
+            bm = parse_osu(p.read_bytes())
+        except Exception as e:  # keep scanning; report the bad file
+            errors.append(f"{p}: {e}")
+            continue
+        s = bm.summary()
+        stars = None
+        if difficulty.HAVE_ROSU:
             try:
-                bm = parse_osu(p.read_bytes())
-            except Exception as e:  # keep scanning; report the bad file
-                errors.append(f"{p}: {e}")
-                continue
-            s = bm.summary()
-            stars = None
-            if difficulty.HAVE_ROSU:
-                try:
-                    calc = difficulty.calculate(str(p))
-                    stars, s["max_combo"] = calc["stars"], calc["max_combo"]
-                except Exception as e:
-                    errors.append(f"{p}: star rating failed: {e}")
-            audio = str(Path(root) / s["audio"]) if s["audio"] else None
-            conn.execute("INSERT OR REPLACE INTO local_beatmaps (file, size, mtime_ns, beatmap_id, beatmapset_id, artist, "
-                         "title, creator, version, mode, status, stars, bpm, length, drain, ar, od, cs, hp, circles, sliders, "
-                         "spinners, max_combo, playcount, md5, audio_path, path, bpm_min, bpm_max, format_version) "
-                         "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         (key, st.st_size, st.st_mtime_ns, s["beatmap_id"], s["beatmapset_id"], s["artist"], s["title"],
-                          s["creator"], s["version"], s["mode"], None, stars, s["bpm"], s["length_s"], s["drain_s"],
-                          s["ar"], s["od"], s["cs"], s["hp"], s["circles"], s["sliders"] + s["holds"], s["spinners"],
-                          s["max_combo"], None, s["md5"], audio, key, s["bpm_min"], s["bpm_max"], s["format_version"]))
-            parsed += 1
+                calc = difficulty.calculate(str(p))
+                stars, s["max_combo"] = calc["stars"], calc["max_combo"]
+            except Exception as e:
+                errors.append(f"{p}: star rating failed: {e}")
+        audio = str(p.parent / s["audio"]) if (s["audio"] and audio_known) else None
+        conn.execute("INSERT OR REPLACE INTO local_beatmaps (file, size, mtime_ns, beatmap_id, beatmapset_id, artist, "
+                     "title, creator, version, mode, status, stars, bpm, length, drain, ar, od, cs, hp, circles, sliders, "
+                     "spinners, max_combo, playcount, md5, audio_path, path, bpm_min, bpm_max, format_version) "
+                     "VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (key, st.st_size, st.st_mtime_ns, s["beatmap_id"], s["beatmapset_id"], s["artist"], s["title"],
+                      s["creator"], s["version"], s["mode"], None, stars, s["bpm"], s["length_s"], s["drain_s"],
+                      s["ar"], s["od"], s["cs"], s["hp"], s["circles"], s["sliders"] + s["holds"], s["spinners"],
+                      s["max_combo"], None, s["md5"], audio, key, s["bpm_min"], s["bpm_max"], s["format_version"]))
+        parsed += 1
     gone = set(known) - seen
     conn.executemany("DELETE FROM local_beatmaps WHERE file=?", [(g,) for g in gone])
     return {"parsed": parsed, "unchanged": skipped, "removed": len(gone), "errors": errors}
@@ -221,6 +234,8 @@ def _enrich(r) -> dict:
             est = None
     d["pp_estimate"] = est["pp"] if est else None
     d["pp_engine"] = est["engine"] if est else None
+    for k in ("pp_aim", "pp_speed", "pp_accuracy"):
+        d[k] = est.get(k) if est and not est.get("approximate") else None
     d["stars_mod"] = est["stars"] if est and not est.get("approximate") else d.get("stars")
     return d
 
@@ -310,30 +325,35 @@ def overlay(conn, session_hours: float = 4.0) -> dict:
             "note": "Fed from your local scores.db only. osu! stable writes scores when a play is saved."}
 
 
-def scan_replays(conn, dirs) -> dict:
-    """Index .osr files (osu!/Replays and osu!/Data/r). Unchanged files are skipped."""
-    known = {r["path"]: (r["size"], r["mtime_ns"]) for r in conn.execute("SELECT path, size, mtime_ns FROM replays")}
-    seen, parsed, errors = set(), 0, []
+def scan_replays(conn, dirs, files=None, scope=None) -> dict:
+    """Index .osr files (osu!/Replays and osu!/Data/r, or an explicit file list). Unchanged files are skipped.
+    Only entries under the scanned folders (or `scope`) can be removed as gone."""
+    dirs = [Path(d) for d in dirs]
+    paths = list(files or [])
     for d in dirs:
-        d = Path(d)
-        if not d.is_dir():
+        if d.is_dir():
+            paths += sorted(d.rglob("*.osr"))
+    scopes = [scope] if scope is not None else dirs
+    known = {r["path"]: (r["size"], r["mtime_ns"]) for r in conn.execute("SELECT path, size, mtime_ns FROM replays")
+             if any(_under(r["path"], sc) for sc in scopes)}
+    seen, parsed, errors = set(), 0, []
+    for p in paths:
+        p = Path(p)
+        key = str(p)
+        seen.add(key)
+        st = p.stat()
+        if known.get(key) == (st.st_size, st.st_mtime_ns):
             continue
-        for p in sorted(d.rglob("*.osr")):
-            key = str(p)
-            seen.add(key)
-            st = p.stat()
-            if known.get(key) == (st.st_size, st.st_mtime_ns):
-                continue
-            try:
-                rp = parse_osr(p.read_bytes())
-            except Exception as e:
-                errors.append(f"{p}: {e}")
-                continue
-            conn.execute("INSERT OR REPLACE INTO replays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                         (key, st.st_size, st.st_mtime_ns, rp.beatmap_md5, rp.replay_md5, rp.player, rp.mode, rp.mods,
-                          rp.score, rp.n300, rp.n100, rp.n50, rp.geki, rp.katu, rp.miss, rp.max_combo,
-                          _iso(rp.timestamp), len(rp.frames)))
-            parsed += 1
+        try:
+            rp = parse_osr(p.read_bytes())
+        except Exception as e:
+            errors.append(f"{p}: {e}")
+            continue
+        conn.execute("INSERT OR REPLACE INTO replays VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                     (key, st.st_size, st.st_mtime_ns, rp.beatmap_md5, rp.replay_md5, rp.player, rp.mode, rp.mods,
+                      rp.score, rp.n300, rp.n100, rp.n50, rp.geki, rp.katu, rp.miss, rp.max_combo,
+                      _iso(rp.timestamp), len(rp.frames)))
+        parsed += 1
     gone = set(known) - seen
     conn.executemany("DELETE FROM replays WHERE path=?", [(g,) for g in gone])
     return {"parsed": parsed, "unchanged": len(seen) - parsed - len(errors), "removed": len(gone), "errors": errors}

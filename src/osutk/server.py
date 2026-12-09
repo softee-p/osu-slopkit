@@ -11,7 +11,7 @@ from pathlib import Path
 
 from functools import lru_cache
 
-from . import analysis, difficulty, export, local, offline
+from . import analysis, difficulty, export, lazer, local, mapgen, offline, progress, tools
 from .osufile import parse_osu
 from .replay import parse_osr
 from . import pp as ppmod
@@ -104,6 +104,59 @@ class Handler(BaseHTTPRequestHandler):
 
     def _json(self, obj, status=200):
         self._send(status, export.to_json(obj).encode("utf-8"), "application/json; charset=utf-8")
+
+    def do_POST(self):
+        """Writes (goals, generated maps) need: a known Host, a same-origin Origin if one is sent, a JSON body
+        and the X-Osutk header. A page on another site cannot send that header without a CORS preflight,
+        and this server never answers preflights, so cross-site forms and fetches are refused."""
+        host = (self.headers.get("Host") or "").lower()
+        origin = self.headers.get("Origin")
+        if host not in self.allowed_hosts or (origin is not None and origin.lower() != f"http://{host}"):
+            return self._send(403, b"forbidden", "text/plain")
+        if self.headers.get("X-Osutk") != "1" or not (self.headers.get("Content-Type") or "").startswith("application/json"):
+            return self._send(403, b"missing X-Osutk header or JSON body", "text/plain")
+        try:
+            n = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            n = -1
+        if not 0 <= n <= 65536:
+            return self._send(413, b"body too large", "text/plain")
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError("JSON object expected")
+            path = urllib.parse.urlparse(self.path).path
+            conn = connect(self.db_path)
+            try:
+                return self._post(conn, path, body)
+            finally:
+                conn.close()
+        except (LookupError, FileNotFoundError) as e:
+            return self._json({"error": str(e)}, 404)
+        except FileExistsError as e:
+            return self._json({"error": f"already exists: {e}"}, 409)
+        except (ValueError, TypeError) as e:
+            return self._json({"error": str(e)}, 400)
+        except Exception as e:  # pragma: no cover
+            return self._json({"error": f"internal error: {e}"}, 500)
+
+    def _post(self, conn, path, b):
+        if path == "/api/goals":
+            gid = progress.add_goal(conn, str(b.get("kind")), b.get("target"), str(b.get("period") or "week"), b.get("label"))
+            return self._json({"id": gid}, 201)
+        if path == "/api/goals/delete":
+            if not progress.remove_goal(conn, int(b.get("id"))):
+                raise LookupError("goal not found")
+            return self._json({"ok": True})
+        if path == "/api/mapgen":
+            res = tools.make_map(conn, **_mapgen_args(b))
+            res.pop("text", None)
+            return self._json(res, 201)
+        if path == "/api/drills/make":
+            made = tools.make_drills(conn, int(b.get("count") or 3), _num(b.get("rate")), b.get("kind") or None,
+                                     _num(b.get("band"), int))
+            return self._json({"made": [{k: m[k] for k in ("path", "version", "md5")} for m in made]}, 201)
+        return self._json({"error": "not found"}, 404)
 
     def do_HEAD(self):
         self.do_GET()
@@ -244,6 +297,41 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/local/collections":
             return self._json({"collections": [{"name": r[0], "maps": r[1]} for r in conn.execute(
                 "SELECT name, COUNT(*) FROM collections GROUP BY name ORDER BY MIN(rowid)")]})
+        if path == "/api/progress":
+            d = progress.dashboard(conn, qs.get("player"))
+            d["sessions"] = d["sessions"][:_f(qs, "sessions", 30, int)]
+            return self._json(d)
+        if path == "/api/drills":
+            return self._json(tools.drill_report(conn, qs.get("kind") or None, _f(qs, "band", None, int)))
+        if path == "/api/mapgen/maps":
+            gen = {r[0] for r in conn.execute("SELECT path FROM generated")}
+            rows = [dict(r) for r in conn.execute(
+                "SELECT md5, artist, title, version, stars, bpm, length, ar, od, cs, hp, mode, path, audio_path FROM local_maps "
+                "WHERE path IS NOT NULL ORDER BY artist, title, stars")]
+            for r in rows:
+                r["generated"] = r["path"] in gen
+                r["has_audio"] = bool(r["audio_path"] and Path(r["audio_path"]).is_file())
+                r.pop("path"), r.pop("audio_path")
+            return self._json({"maps": rows, "ffmpeg": bool(mapgen.ffmpeg_path()), "rubberband": mapgen.has_rubberband(),
+                               "out_root": str(tools.out_root(conn))})
+        if path == "/api/mapgen/preview":
+            args = _mapgen_args(qs)
+            res = tools.make_map(conn, **args, dry_run=True)
+            row = tools.resolve_map(conn, args["key"])
+            bm = parse_osu(Path(row["path"]).read_bytes())
+            res.pop("text", None)
+            res["original"] = {k: bm.summary()[k] for k in ("ar", "od", "cs", "hp", "bpm", "length_s", "circles", "sliders")}
+            end = max((h.end_time for h in bm.hit_objects), default=0)
+            buckets = [0] * (int(end // 1000) + 1)
+            for h in bm.hit_objects:
+                buckets[int(h.time // 1000)] += 1
+            res["density"] = buckets
+            res["miss_times"] = tools._replay_misses(conn, row.get("md5"))[0] if row.get("md5") else []
+            return self._json(res)
+        if path == "/api/generated":
+            return self._json({"generated": mapgen.list_generated(conn)})
+        if path == "/api/lazer":
+            return self._json(lazer.status(conn))
         if path == "/api/overlay":
             return self._json(local.overlay(conn))
         if path == "/export/report.html":
@@ -269,6 +357,25 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, data, "application/octet-stream",
                               {"Content-Disposition": "attachment; filename=collection.db"})
         return self._json({"error": "not found"}, 404)
+
+
+def _num(v, cast=float):
+    return None if v in (None, "") else cast(v)
+
+
+def _mapgen_args(b: dict) -> dict:
+    flag = lambda k, d=False: d if b.get(k) in (None, "") else str(b.get(k)).lower() in ("1", "true", "on", "yes")
+    key = b.get("map") or b.get("key")
+    if not key:
+        raise ValueError("pick a map")
+    cut = b.get("cut") or None
+    if isinstance(cut, list):
+        cut = (int(cut[0]), int(cut[1]))
+    return {"key": str(key), "rate": _num(b.get("rate")) or 1.0, "ar": _num(b.get("ar")), "od": _num(b.get("od")),
+            "cs": _num(b.get("cs")), "hp": _num(b.get("hp")), "scale_ar": flag("scale_ar"), "scale_od": flag("scale_od"),
+            "cut": cut, "cut_auto": b.get("cut_auto") or None, "replay_id": _num(b.get("replay"), int),
+            "length_ms": int((_num(b.get("length")) or 20) * 1000), "keep_pitch": flag("keep_pitch", True),
+            "engine": "rubberband" if b.get("engine") == "rubberband" else "atempo", "label": (b.get("label") or None)}
 
 
 def make_server(db_path, host="127.0.0.1", port=8727) -> ThreadingHTTPServer:

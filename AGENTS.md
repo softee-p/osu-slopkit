@@ -26,8 +26,14 @@ src/osutk/
   server.py       loopback-only HTTP server + JSON API for the web UI
   desktop.py      pywebview window around server.py (`osutk desktop [--smoke N]`)
   usermode.py     optional OAuth user mode (the user's OWN app and account)
+  mapgen.py       practice copies of a .osu: rate change (+ffmpeg audio), AR/OD/CS/HP, cut a section
+  drills.py       stream/jump detection, misses per pattern and BPM band, drill sections
+  tools.py        glue for mapgen/drills shared by CLI and server (map lookup, output folder, auto cut)
+  progress.py     sessions, streaks, tilt, personal bests, skill radar, goals (pure functions + gather)
+  lazer.py        osu!lazer: lazer .osr score data, accuracy/classic score, files/ store, .osz/.osk, realm header
+  cli_phase2.py   CLI commands mapgen, drills, progress, goals, lazer
   fixtures.py     generated sample data, maps and replays (`osutk make-fixtures DIR`)
-  web/            index.html, app.js, app.css, overlay.*  (no build step, no CDN)
+  web/            index.html, app.js, phase2.js, app.css, overlay.*  (no build step, no CDN)
 tests/            pytest; conftest.py blocks every non-loopback socket
 fixtures/         committed output of `osutk make-fixtures fixtures`
 packaging/        PyInstaller entry point and build.sh
@@ -55,6 +61,9 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
 - Replay tests use generated replays whose true hit errors and misses are known (`fixtures.make_std_replay`, `make_mania_replay`). Assert against that truth, not against current output.
 - `tests/test_difficulty.py` pins rosu-pp-py 4.0.2 values. If you upgrade rosu-pp-py, re-derive them on purpose and say so in the commit.
 - User-mode tests use a fake osu! server on 127.0.0.1. Keep them mocked.
+- `fixtures.make_season` builds six weeks of plays with one tilted session and replays whose misses sit on jumps;
+  `fixtures.make_lazer` builds a fake lazer folder. Tests copy them to tmp before anything writes.
+- Audio tests run ffmpeg on a generated sine tone and are skipped when ffmpeg is missing.
 
 ## Hard limits (do not cross)
 
@@ -64,7 +73,12 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
 - No reading game memory, no injecting into the game, nothing that touches anti-cheat. Only files on disk.
 - The web server binds to 127.0.0.1 only and the page CSP blocks outside requests and inline scripts/styles (set styles from JS via `el.style`, never `style=""` attributes, and never use eval).
 - Only permissive-licence dependencies (MIT/BSD/Apache). Test data is generated; don't commit real beatmaps, audio or other people's replays.
-- Never write into the user's osu! folder. Exports go to new files.
+- Never modify or overwrite an existing file in the user's osu! or lazer folders. The only writes allowed there are
+  NEW files from the map generator, inside a NEW folder named `osutk generated - <artist> - <title>` in Songs
+  (`mapgen.generate` raises FileExistsError instead of overwriting). Every generated .osu gets a unique version
+  name, so a unique MD5, and BeatmapID 0. Exports, .osz imports and everything else go next to the database.
+- Never read lazer's client.realm beyond its 24-byte header. Lazer data comes from exports and the files/ store.
+- Server writes are POST only, need `X-Osutk: 1`, a JSON body and a same-origin Origin; keep that check.
 
 ## UI direction
 

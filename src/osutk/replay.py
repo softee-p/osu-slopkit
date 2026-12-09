@@ -15,6 +15,7 @@ from .binio import Reader, Writer
 from .legacydb import MOD_TARGET_PRACTICE
 
 SEED_MARK = -12345
+LAZER_FIRST_VERSION = 30000000  # osu!lazer writes versions from 30000000 (LegacyScoreEncoder)
 
 
 @dataclass
@@ -49,6 +50,18 @@ class Replay:
     online_id: int = 0
     extra: float | None = None
     seed: int | None = None
+    lazer_blob: bytes | None = None  # osu!lazer (version >= 30000001): LZMA-compressed JSON score info
+
+    @property
+    def is_lazer(self) -> bool:
+        return self.version >= LAZER_FIRST_VERSION
+
+    def lazer_info(self) -> dict | None:
+        """Decoded LegacyReplaySoloScoreInfo (mods with settings, statistics, maximum_statistics, rank...)."""
+        if not self.lazer_blob:
+            return None
+        import json
+        return json.loads(lzma.decompress(self.lazer_blob, format=lzma.FORMAT_ALONE).decode("utf-8"))
 
     def life(self) -> list[tuple[int, float]]:
         out = []
@@ -124,10 +137,22 @@ def parse_osr(data: bytes) -> Replay:
     if n > 0:
         raw = lzma.decompress(r.take(n), format=lzma.FORMAT_ALONE)
         frames, seed = parse_frames(raw.decode("ascii", "replace"))
-    online = r.long() if not r.eof() else 0
+    online = 0
+    if not r.eof():
+        online = r.long() if version >= 20140721 else r.sint()
     extra = r.double() if (mods & MOD_TARGET_PRACTICE and not r.eof()) else None
+    blob = None
+    if version >= LAZER_FIRST_VERSION + 1 and not r.eof():
+        n2 = r.sint()
+        blob = r.take(n2) if n2 > 0 else b""
     return Replay(mode, version, bmd5, player, rmd5, n300, n100, n50, geki, katu, miss, score, combo, perfect, mods,
-                  life, ts, frames, online, extra, seed)
+                  life, ts, frames, online, extra, seed, blob)
+
+
+def lazer_blob(info: dict) -> bytes:
+    """Compress a score-info dict the way osu!lazer does (LZMA alone format with the size in the header)."""
+    import json
+    return lzma.compress(json.dumps(info).encode("utf-8"), format=lzma.FORMAT_ALONE)
 
 
 def write_osr(rp: Replay) -> bytes:
@@ -138,7 +163,13 @@ def write_osr(rp: Replay) -> bytes:
     comp = lzma.compress(frames_text(rp.frames, rp.seed).encode("ascii"), format=lzma.FORMAT_ALONE)
     w.sint(len(comp))
     w.b += comp
-    w.long(rp.online_id)
+    if rp.version >= 20140721:
+        w.long(rp.online_id)
+    else:
+        w.sint(rp.online_id)
     if rp.mods & MOD_TARGET_PRACTICE:
         w.double(rp.extra or 0.0)
+    if rp.lazer_blob is not None:
+        w.sint(len(rp.lazer_blob))
+        w.b += rp.lazer_blob
     return w.bytes()

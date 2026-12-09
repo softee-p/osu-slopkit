@@ -103,10 +103,24 @@ def load_beatmap(path: str | Path):
 
 def calculate(source, mods=0, clock_rate: float | None = None, mode=None, acc: float | None = None,
               combo: int | None = None, misses: int | None = None, n300: int | None = None, n100: int | None = None,
-              n50: int | None = None, n_geki: int | None = None, n_katu: int | None = None, lazer: bool = False) -> dict:
-    """source: path to a .osu file, or its text/bytes. acc is 0-1 or 0-100. Returns a dict."""
+              n50: int | None = None, n_geki: int | None = None, n_katu: int | None = None, lazer: bool = False,
+              slider_end_hits: int | None = None, large_tick_hits: int | None = None,
+              small_tick_hits: int | None = None) -> dict:
+    """source: path to a .osu file, or its text/bytes. acc is 0-1 or 0-100. Returns a dict.
+    mods: bitmask/acronyms, or lazer-style [{"acronym": "DT", "settings": {"speed_change": 1.2}}].
+    lazer=True scores like osu!lazer (slider heads/ends count; pass slider_end_hits and tick hits when known)."""
     if not HAVE_ROSU:
         raise RuntimeError("rosu-pp-py is not installed")
+    rosu_mods = None
+    if isinstance(mods, (list, tuple)):
+        rosu_mods = [dict(m) for m in mods]
+        bits = 0
+        for m in rosu_mods:
+            bits |= MOD_BITS.get(str(m.get("acronym", "")).upper(), 0)
+            sc = (m.get("settings") or {}).get("speed_change")
+            if sc and clock_rate is None:
+                clock_rate = float(sc)
+        mods = bits
     mods = parse_mods(mods)
     is_file = isinstance(source, Path) or (isinstance(source, str) and "\n" not in source and Path(source).is_file())
     bm = load_beatmap(source) if is_file else rosu.Beatmap(content=source)
@@ -118,7 +132,7 @@ def calculate(source, mods=0, clock_rate: float | None = None, mode=None, acc: f
                 raise ValueError("only osu!standard maps can be converted to other modes")
             bm = rosu.Beatmap(content=Path(source).read_bytes()) if is_file else rosu.Beatmap(content=source)  # cached copy stays unconverted
             bm.convert((rosu.GameMode.Osu, rosu.GameMode.Taiko, rosu.GameMode.Catch, rosu.GameMode.Mania)[mid], mods)
-    kw = {"mods": mods, "lazer": lazer}
+    kw = {"mods": rosu_mods if rosu_mods is not None else mods, "lazer": lazer}
     if clock_rate:
         kw["clock_rate"] = float(clock_rate)
     diff = rosu.Difficulty(**kw).calculate(bm)
@@ -126,14 +140,15 @@ def calculate(source, mods=0, clock_rate: float | None = None, mode=None, acc: f
     if acc is not None:
         perf_kw["accuracy"] = float(acc) * (100.0 if float(acc) <= 1.0 else 1.0)
     for k, v in (("combo", combo), ("misses", misses), ("n300", n300), ("n100", n100), ("n50", n50),
-                 ("n_geki", n_geki), ("n_katu", n_katu)):
+                 ("n_geki", n_geki), ("n_katu", n_katu), ("slider_end_hits", slider_end_hits),
+                 ("large_tick_hits", large_tick_hits), ("small_tick_hits", small_tick_hits)):
         if v is not None and v != "":
             perf_kw[k] = int(v)
     perf = rosu.Performance(**perf_kw).calculate(diff)
     settings = adjusted_settings(bm.ar, bm.od, bm.cs, bm.hp, mods, clock_rate)
     r = lambda x: round(x, 3) if x is not None else None
     return {
-        "engine": ENGINE, "approximate": False, "mode": int(diff.mode), "mods": mods,
+        "engine": ENGINE, "approximate": False, "mode": int(diff.mode), "mods": mods, "lazer": bool(lazer),
         "stars": r(diff.stars), "max_combo": diff.max_combo, "pp": r(perf.pp),
         "pp_aim": r(perf.pp_aim), "pp_speed": r(perf.pp_speed), "pp_accuracy": r(perf.pp_accuracy),
         "pp_flashlight": r(perf.pp_flashlight), "pp_difficulty": r(perf.pp_difficulty),

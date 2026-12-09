@@ -46,6 +46,10 @@ CREATE TABLE IF NOT EXISTS collections(name TEXT, md5 TEXT, position INTEGER);
 CREATE TABLE IF NOT EXISTS replays(path TEXT PRIMARY KEY, size INTEGER, mtime_ns INTEGER, beatmap_md5 TEXT,
   replay_md5 TEXT, player TEXT, mode INTEGER, mods INTEGER, score INTEGER, n300 INTEGER, n100 INTEGER, n50 INTEGER,
   geki INTEGER, katu INTEGER, miss INTEGER, max_combo INTEGER, played_at TEXT, frames INTEGER);
+CREATE TABLE IF NOT EXISTS goals(id INTEGER PRIMARY KEY AUTOINCREMENT, kind TEXT, target REAL, period TEXT,
+  label TEXT, created_at TEXT, beatmap_md5 TEXT);
+CREATE TABLE IF NOT EXISTS generated(path TEXT PRIMARY KEY, source_md5 TEXT, md5 TEXT, version TEXT, params TEXT,
+  created_at TEXT);
 CREATE TABLE IF NOT EXISTS api_scores(score_id INTEGER PRIMARY KEY, kind TEXT, beatmap_id INTEGER, title TEXT,
   version TEXT, stars REAL, accuracy REAL, pp REAL, rank TEXT, max_combo INTEGER, mods TEXT, created_at TEXT,
   fetched_at TEXT);

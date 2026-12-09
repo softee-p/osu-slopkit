@@ -1,0 +1,74 @@
+osu file format v14
+
+[General]
+AudioFilename: audio.wav
+AudioLeadIn: 0
+PreviewTime: 0
+Countdown: 0
+SampleSet: Soft
+StackLeniency: 0.7
+Mode: 0
+
+[Editor]
+BeatDivisor: 4
+
+[Metadata]
+Title:Metronome Study
+TitleUnicode:Metronome Study
+Artist:osutk Fixtures
+ArtistUnicode:osutk Fixtures
+Creator:fixture-bot
+Version:Hard
+Source:osu-toolkit fixtures
+Tags:synthetic test
+BeatmapID:9100002
+BeatmapSetID:900001
+
+[Difficulty]
+HPDrainRate:6
+CircleSize:4.2
+OverallDifficulty:8
+ApproachRate:9
+SliderMultiplier:1.4
+SliderTickRate:1
+
+[Events]
+//Background and Video events
+//Break Periods
+
+[TimingPoints]
+1000,500,4,2,0,60,1,0
+6000,333.333333333333,4,2,0,60,1,0
+8900,-66.6666666666667,4,2,0,60,0,0
+
+
+[HitObjects]
+0,0,1000,1,0,0:0:0:0:
+37,53,1250,1,0,0:0:0:0:
+74,106,1500,1,0,0:0:0:0:
+111,159,1750,1,0,0:0:0:0:
+148,212,2000,1,0,0:0:0:0:
+185,265,2250,1,0,0:0:0:0:
+222,318,2500,1,0,0:0:0:0:
+259,371,2750,1,0,0:0:0:0:
+296,40,3000,1,0,0:0:0:0:
+333,93,3250,1,0,0:0:0:0:
+370,146,3500,1,0,0:0:0:0:
+407,199,3750,1,0,0:0:0:0:
+444,252,4000,1,0,0:0:0:0:
+481,305,4250,1,0,0:0:0:0:
+6,358,4500,1,0,0:0:0:0:
+43,27,4750,1,0,0:0:0:0:
+0,0,6000,1,0,0:0:0:0:
+41,29,6167,1,0,0:0:0:0:
+82,58,6334,1,0,0:0:0:0:
+123,87,6501,1,0,0:0:0:0:
+164,116,6668,1,0,0:0:0:0:
+205,145,6835,1,0,0:0:0:0:
+246,174,7002,1,0,0:0:0:0:
+287,203,7169,1,0,0:0:0:0:
+328,232,7336,1,0,0:0:0:0:
+369,261,7503,1,0,0:0:0:0:
+410,290,7670,1,0,0:0:0:0:
+451,319,7837,1,0,0:0:0:0:
+200,200,9000,2,0,L|300:200,1,210
