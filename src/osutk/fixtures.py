@@ -1,0 +1,283 @@
+"""Generates small synthetic fixtures: .osu files, osu!.db, scores.db, collection.db and a tiny
+data.ppy.sh-style .sql dump. Everything is invented; no real beatmap or audio content."""
+from __future__ import annotations
+
+import hashlib
+import random
+import struct
+import wave
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+from . import legacydb
+from .binio import datetime_to_ticks
+
+PLAYER = "fixture_player"
+
+
+def _osu_v14(title, artist, creator, version, mode, hp, cs, od, ar, timing, objects, breaks=(), bid=0, sid=0):
+    lines = ["osu file format v14", "", "[General]", "AudioFilename: audio.wav", "AudioLeadIn: 0", "PreviewTime: 0",
+             "Countdown: 0", "SampleSet: Soft", "StackLeniency: 0.7", f"Mode: {mode}", "", "[Editor]", "BeatDivisor: 4", "",
+             "[Metadata]", f"Title:{title}", f"TitleUnicode:{title}", f"Artist:{artist}", f"ArtistUnicode:{artist}",
+             f"Creator:{creator}", f"Version:{version}", "Source:osu-toolkit fixtures", "Tags:synthetic test",
+             f"BeatmapID:{bid}", f"BeatmapSetID:{sid}", "", "[Difficulty]", f"HPDrainRate:{hp}", f"CircleSize:{cs}",
+             f"OverallDifficulty:{od}", f"ApproachRate:{ar}", "SliderMultiplier:1.4", "SliderTickRate:1", "",
+             "[Events]", "//Background and Video events", "//Break Periods"]
+    lines += [f"2,{a},{b}" for a, b in breaks]
+    lines += ["", "[TimingPoints]"] + timing + ["", "", "[HitObjects]"] + objects
+    return "\r\n".join(lines) + "\r\n"
+
+
+def easy_map() -> str:
+    objs = [f"{64 + i * 40},{192},{1000 + i * 500},{5 if i == 0 else 1},0,0:0:0:0:" for i in range(8)]
+    objs.append("100,100,5000,2,0,B|240:100,1,140")          # 1 beat slider: combo 2
+    objs.append("100,200,6000,2,0,B|240:200,2,280")          # 2 beats x2: combo 5
+    objs.append("256,192,12000,12,0,14000,0:0:0:0:")         # spinner after the break
+    return _osu_v14("Metronome Study", "osutk Fixtures", "fixture-bot", "Easy", 0, 3, 3.5, 3, 4,
+                    ["1000,500,4,2,0,60,1,0"], objs, breaks=[(8500, 11500)], bid=9100001, sid=900001)
+
+
+def hard_map() -> str:
+    objs = [f"{(i * 37) % 512},{(i * 53) % 384},{1000 + i * 250},1,0,0:0:0:0:" for i in range(16)]
+    objs += [f"{(i * 41) % 512},{(i * 29) % 384},{6000 + i * 167},1,0,0:0:0:0:" for i in range(12)]
+    objs.append("200,200,9000,2,0,L|300:200,1,210")          # SV 1.5 -> 1 beat: combo 2
+    timing = ["1000,500,4,2,0,60,1,0", "6000,333.333333333333,4,2,0,60,1,0", "8900,-66.6666666666667,4,2,0,60,0,0"]
+    return _osu_v14("Metronome Study", "osutk Fixtures", "fixture-bot", "Hard", 0, 6, 4.2, 8, 9, timing, objs,
+                    bid=9100002, sid=900001)
+
+
+def classic_map() -> str:
+    """An old v3-style file: no ApproachRate, 2-field timing points, sparse sections."""
+    objs = [f"{100 + i * 30},150,{2000 + i * 600},1,0" for i in range(10)]
+    return "\r\n".join(["osu file format v3", "", "[General]", "AudioFilename: audio.wav", "", "[Metadata]",
+                        "Title:Metronome Study", "Artist:osutk Fixtures", "Creator:fixture-bot", "Version:Classic",
+                        "", "[Difficulty]", "HPDrainRate:4", "CircleSize:4", "OverallDifficulty:6",
+                        "SliderMultiplier:1", "SliderTickRate:2", "", "[TimingPoints]", "2000,600", "",
+                        "[HitObjects]"] + objs) + "\r\n"
+
+
+def mania_map() -> str:
+    objs = []
+    for i in range(12):
+        x = [64, 192, 320, 448][i % 4]
+        t = 1000 + i * 300
+        objs.append(f"{x},192,{t},128,0,{t + 200}:0:0:0:0:" if i % 3 == 0 else f"{x},192,{t},1,0,0:0:0:0:")
+    return _osu_v14("Square Wave", "Test Pattern", "fixture-bot", "Keys", 3, 7, 4, 7, 5,
+                    ["1000,300,4,2,0,60,1,0"], objs, bid=9100004, sid=900002)
+
+
+def _silent_wav(path: Path, seconds=0.25):
+    with wave.open(str(path), "wb") as w:
+        w.setnchannels(1)
+        w.setsampwidth(2)
+        w.setframerate(8000)
+        w.writeframes(b"\x00\x00" * int(8000 * seconds))
+
+
+def _sqlq(v):
+    if v is None:
+        return "NULL"
+    if isinstance(v, (int, float)):
+        return repr(v)
+    s = str(v).replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
+    return f"'{s}'"
+
+
+def _dump(table: str, cols: list[tuple[str, str]], rows: list[list], split: int = 0) -> str:
+    out = ["-- MySQL dump 10.13  Distrib 8.0 (synthetic osu-toolkit fixture)", "--",
+           f"-- Table structure for table `{table}`", "--", "",
+           "/*!40101 SET @saved_cs_client     = @@character_set_client */;",
+           f"DROP TABLE IF EXISTS `{table}`;", f"CREATE TABLE `{table}` ("]
+    out.append(",\n".join([f"  `{c}` {t}" for c, t in cols] + [f"  PRIMARY KEY (`{cols[0][0]}`)",
+                                                                  f"  KEY `idx_{cols[1][0]}` (`{cols[1][0]}`,`{cols[0][0]}`)"]))
+    out += [") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci ROW_FORMAT=COMPRESSED;", "",
+            f"LOCK TABLES `{table}` WRITE;", f"/*!40000 ALTER TABLE `{table}` DISABLE KEYS */;"]
+    chunks = [rows[:split], rows[split:]] if split else [rows]
+    for ch in chunks:
+        if ch:
+            out.append(f"INSERT INTO `{table}` VALUES " + ",".join("(" + ",".join(_sqlq(v) for v in r) + ")" for r in ch) + ";")
+    out += [f"/*!40000 ALTER TABLE `{table}` ENABLE KEYS */;", "UNLOCK TABLES;", "# trailing hash comment", ""]
+    return "\n".join(out)
+
+
+ARTISTS = ["Fixture Ensemble", "Null Pointer Choir", "O'Brien & the Escapes", "Back\\slash Unit",
+           "Ångström Collective", "Semi;colon Society", "The Metronomes", "Quiet Hours",
+           "Delta Time", "Offset Club", "Hit Window", "Slider Tick"]
+TITLES = ["Practice Loop", "Night Shift (Extended)", "It's Fine", "Path C:\\Songs", "Lumière", "Stop; Go",
+          "Four on the Floor", "Low Tide", "Frame Pacing", "Late by 5ms", "Great Timing", "Repeat Arrow"]
+CREATORS = ["mapper_alpha", "mapper_beta", "mapper_gamma", "mapper_delta"]
+DIFFS = [("Normal", 2.1), ("Hard", 3.6), ("Insane", 5.2)]
+
+
+def make_dump(out: Path, seed: int = 7) -> None:
+    rng = random.Random(seed)
+    out.mkdir(parents=True, exist_ok=True)
+    sets, maps = [], []
+    for i in range(12):
+        sid = 100 + i
+        bpm = rng.choice([120, 150, 174, 180, 200, 222])
+        sets.append([sid, 2 + i % 4, ARTISTS[i], TITLES[i], CREATORS[i % 4], "fixture source\nline two" if i == 3 else None,
+                     "synthetic fixture", float(bpm), 1 if i < 9 else 4, rng.randint(100, 9000), "2024-01-0%d 12:00:00" % (1 + i % 9)])
+        for j, (name, base) in enumerate(DIFFS):
+            bid = 1000 + i * 10 + j
+            stars = round(base + rng.uniform(-0.4, 0.9) + (i % 3) * 0.3, 2)
+            length = rng.randint(90, 300)
+            circles, sliders, spinners = rng.randint(150, 700), rng.randint(50, 300), rng.randint(0, 3)
+            od = round(min(10, 4 + j * 2 + rng.uniform(-0.5, 0.8)), 1)
+            ar = round(min(10, 5 + j * 2 + rng.uniform(-0.3, 0.8)), 1)
+            mode = 3 if i == 11 else 0
+            maps.append([bid, sid, 2 + i % 4, f"{ARTISTS[i]} - {TITLES[i]} ({CREATORS[i % 4]}) [{name}].osu",
+                         hashlib.md5(f"fixture-{bid}".encode()).hexdigest(), name, length, length - rng.randint(0, 15),
+                         circles + sliders + spinners, circles, sliders, spinners, round(rng.uniform(3, 7), 1),
+                         round(rng.uniform(3, 5), 1), od, ar, mode, 1 if i < 9 else 4, "2024-02-01 00:00:00", stars,
+                         rng.randint(1000, 500000), rng.randint(100, 50000), float(sets[-1][7]), None])
+    maps[5][-1] = "2024-03-01 00:00:00"  # one deleted map, must be excluded
+    (out / "osu_beatmapsets.sql").write_text(_dump("osu_beatmapsets", [
+        ("beatmapset_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("user_id", "int unsigned NOT NULL DEFAULT '0'"),
+        ("artist", "varchar(80) NOT NULL DEFAULT ''"), ("title", "varchar(80) NOT NULL DEFAULT ''"),
+        ("creator", "varchar(80) NOT NULL DEFAULT ''"), ("source", "varchar(200) DEFAULT NULL"),
+        ("tags", "varchar(1000) NOT NULL DEFAULT ''"), ("bpm", "float NOT NULL DEFAULT '60'"),
+        ("approved", "tinyint NOT NULL DEFAULT '0'"), ("play_count", "int unsigned NOT NULL DEFAULT '0'"),
+        ("submit_date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP")], sets, split=6), "utf-8")
+    (out / "osu_beatmaps.sql").write_text(_dump("osu_beatmaps", [
+        ("beatmap_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("beatmapset_id", "mediumint unsigned DEFAULT NULL"),
+        ("user_id", "int unsigned NOT NULL DEFAULT '0'"), ("filename", "varchar(150) DEFAULT NULL"),
+        ("checksum", "varchar(32) CHARACTER SET latin1 DEFAULT NULL"), ("version", "varchar(80) NOT NULL DEFAULT ''"),
+        ("total_length", "mediumint unsigned NOT NULL DEFAULT '0'"), ("hit_length", "mediumint unsigned NOT NULL DEFAULT '0'"),
+        ("countTotal", "smallint unsigned NOT NULL DEFAULT '0'"), ("countNormal", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countSlider", "smallint unsigned NOT NULL DEFAULT '0'"), ("countSpinner", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("diff_drain", "float unsigned NOT NULL DEFAULT '0'"), ("diff_size", "float unsigned NOT NULL DEFAULT '0'"),
+        ("diff_overall", "float unsigned NOT NULL DEFAULT '0'"), ("diff_approach", "float unsigned NOT NULL DEFAULT '0'"),
+        ("playmode", "tinyint unsigned NOT NULL DEFAULT '0'"), ("approved", "tinyint NOT NULL DEFAULT '0'"),
+        ("last_update", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"), ("difficultyrating", "float NOT NULL DEFAULT '0'"),
+        ("playcount", "int unsigned NOT NULL DEFAULT '0'"), ("passcount", "int unsigned NOT NULL DEFAULT '0'"),
+        ("bpm", "float DEFAULT NULL"), ("deleted_at", "timestamp NULL DEFAULT NULL")], maps, split=20), "utf-8")
+    users = [(2, "fixture_alpha", "GR"), (3, "fixture_beta", "DE"), (4, "fixture_gamma", "JP"),
+             (5, "fixture_delta", "US"), (6, "fixture_eps", "BR"), (7, "fixture_zeta", "KR")]
+    (out / "sample_users.sql").write_text(_dump("sample_users", [
+        ("user_id", "int unsigned NOT NULL"), ("username", "varchar(32) NOT NULL"), ("user_warnings", "tinyint NOT NULL DEFAULT '0'"),
+        ("user_type", "tinyint NOT NULL DEFAULT '0'")], [[u, n, 0, 0] for u, n, _ in users]), "utf-8")
+    from .pp import pp_for_map
+    std_maps = [m for m in maps if m[16] == 0 and m[-1] is None]
+    scores, sid_ = [], 5000000
+    for u, _n, cc in users:
+        skill = 0.55 + 0.08 * u
+        for m in rng.sample(std_maps, 12):
+            stars, circles, sliders, spinners = m[19], m[9], m[10], m[11]
+            if stars > skill * 6.5:
+                continue
+            total = circles + sliders + spinners
+            miss = rng.choice([0, 0, 0, 1, 2, 5])
+            n100 = rng.randint(0, total // 15)
+            n50 = rng.randint(0, 3)
+            n300 = max(0, total - n100 - n50 - miss)
+            acc = (300 * n300 + 100 * n100 + 50 * n50) / (300 * total)
+            maxc = circles + 2 * sliders + spinners
+            combo = maxc if miss == 0 else rng.randint(maxc // 4, maxc - 1)
+            est = pp_for_map({"stars": stars, "mode": 0, "od": m[14], "ar": m[15], "circles": circles, "sliders": sliders,
+                              "spinners": spinners, "max_combo": maxc}, acc=acc, misses=miss, combo=combo)
+            rank = legacydb.grade(0, n300, n100, n50, 0, 0, miss)
+            sid_ += 1
+            scores.append([sid_, m[0], u, rng.randint(100000, 9000000), combo, rank, n50, n100, n300, miss, 0, 0,
+                           int(miss == 0), rng.choice([0, 0, 8, 64, 72, 16]), "2024-0%d-1%d 18:00:00" % (rng.randint(3, 9), rng.randint(0, 9)),
+                           round(est["pp"], 3), 0, 0, cc])
+    (out / "osu_scores_high.sql").write_text(_dump("osu_scores_high", [
+        ("score_id", "bigint unsigned NOT NULL AUTO_INCREMENT"), ("beatmap_id", "mediumint unsigned NOT NULL DEFAULT '0'"),
+        ("user_id", "int unsigned NOT NULL"), ("score", "int NOT NULL DEFAULT '0'"), ("maxcombo", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("rank", "enum('A','B','C','D','S','SH','X','XH') NOT NULL"), ("count50", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("count100", "smallint unsigned NOT NULL DEFAULT '0'"), ("count300", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countmiss", "smallint unsigned NOT NULL DEFAULT '0'"), ("countgeki", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countkatu", "smallint unsigned NOT NULL DEFAULT '0'"), ("perfect", "tinyint unsigned NOT NULL DEFAULT '0'"),
+        ("enabled_mods", "smallint unsigned NOT NULL DEFAULT '0'"), ("date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"),
+        ("pp", "float DEFAULT NULL"), ("replay", "tinyint unsigned NOT NULL DEFAULT '0'"), ("hidden", "tinyint NOT NULL DEFAULT '0'"),
+        ("country_acronym", "char(2) NOT NULL DEFAULT ''")], scores, split=len(scores) // 2), "utf-8")
+    stats = []
+    for u, _n, cc in users:
+        mine = sorted((s[15] for s in scores if s[2] == u), reverse=True)
+        total_pp = round(sum(p * 0.95 ** i for i, p in enumerate(mine)), 2)
+        stats.append([u, rng.randint(10000, 900000), rng.randint(1000, 90000), total_pp, 0, round(rng.uniform(92, 99.5), 4),
+                      rng.randint(500, 40000), cc, round(rng.uniform(40, 101), 3)])
+    stats.sort(key=lambda r: -r[3])
+    for i, r in enumerate(stats):
+        r[4] = i + 1
+    (out / "osu_user_stats.sql").write_text(_dump("osu_user_stats", [
+        ("user_id", "int unsigned NOT NULL"), ("count300", "int NOT NULL DEFAULT '0'"), ("count100", "int NOT NULL DEFAULT '0'"),
+        ("rank_score", "float unsigned NOT NULL"), ("rank_score_index", "int unsigned NOT NULL"),
+        ("accuracy_new", "float unsigned NOT NULL"), ("playcount", "mediumint NOT NULL"),
+        ("country_acronym", "char(2) NOT NULL DEFAULT ''"), ("level", "float unsigned NOT NULL DEFAULT '0'")], stats), "utf-8")
+
+
+def make_install(out: Path) -> dict:
+    """Builds a tiny fake osu! stable folder: Songs/, osu!.db, scores.db, collection.db."""
+    out.mkdir(parents=True, exist_ok=True)
+    a = out / "Songs" / "900001 osutk Fixtures - Metronome Study"
+    b = out / "Songs" / "900002 Test Pattern - Square Wave"
+    a.mkdir(parents=True, exist_ok=True)
+    b.mkdir(parents=True, exist_ok=True)
+    files = {
+        "easy": (a / "osutk Fixtures - Metronome Study (fixture-bot) [Easy].osu", easy_map()),
+        "hard": (a / "osutk Fixtures - Metronome Study (fixture-bot) [Hard].osu", hard_map()),
+        "classic": (a / "osutk Fixtures - Metronome Study (fixture-bot) [Classic].osu", classic_map()),
+        "mania": (b / "Test Pattern - Square Wave (fixture-bot) [Keys].osu", mania_map()),
+    }
+    md5 = {}
+    for k, (p, text) in files.items():
+        data = text.encode("utf-8")
+        p.write_bytes(data)
+        md5[k] = hashlib.md5(data).hexdigest()
+    _silent_wav(a / "audio.wav")
+    _silent_wav(b / "audio.wav")
+
+    stars = {"easy": 1.82, "hard": 4.61, "classic": 2.93, "mania": 2.35}
+    meta = {"easy": ("Easy", 8, 2, 1, 4, 3.5, 3, 3, 9100001, 900001, 0, a.name),
+            "hard": ("Hard", 28, 1, 0, 9, 4.2, 6, 8, 9100002, 900001, 0, a.name),
+            "classic": ("Classic", 10, 0, 0, 6, 4, 4, 6, 0, 900001, 0, a.name),
+            "mania": ("Keys", 8, 4, 0, 5, 4, 7, 7, 9100004, 900002, 3, b.name)}
+    maps = []
+    for k, (ver, nc, ns, nsp, ar, cs, hp, od, bid, sid, mode, folder) in meta.items():
+        modename = legacydb.MODES[mode]
+        maps.append({"artist": "osutk Fixtures" if mode == 0 else "Test Pattern", "artist_unicode": None,
+                     "title": "Metronome Study" if mode == 0 else "Square Wave", "title_unicode": None,
+                     "creator": "fixture-bot", "version": ver, "audio_file": "audio.wav", "md5": md5[k],
+                     "osu_file": files[k][0].name, "status": 4 if k != "classic" else 2, "circles": nc, "sliders": ns,
+                     "spinners": nsp, "ar": ar, "cs": cs, "hp": hp, "od": od, "slider_velocity": 1.4,
+                     "stars": {modename: {0: stars[k], 64: round(stars[k] * 1.4, 2)}}, "drain_s": 10, "total_ms": 14000,
+                     "timing_points": [(500.0, 1000.0, True)], "difficulty_id": bid, "beatmapset_id": sid,
+                     "mode": mode, "folder": folder, "unplayed": False, "grades": [9, 9, 9, 9]})
+    maps.append({"artist": "Ghost Entry", "title": "Only In osu!.db", "creator": "fixture-bot", "version": "Gone",
+                 "audio_file": "missing.mp3", "md5": "0" * 32, "osu_file": "gone.osu", "status": 7, "stars": {"osu": {0: 3.3}},
+                 "folder": "999 Ghost Entry - Only In osu!.db", "mode": 0, "ar": 8, "od": 7, "cs": 4, "hp": 5,
+                 "circles": 300, "sliders": 100, "spinners": 1})
+    (out / "osu!.db").write_bytes(legacydb.write_osudb(legacydb.OsuDb(20250108, 2, True, 0, PLAYER, maps, 4)))
+
+    base = datetime(2026, 10, 5, 19, 0, tzinfo=timezone.utc)
+    plan = [  # (map, days, n300, n100, n50, miss, combo, mods)
+        ("easy", 0, 12, 2, 0, 1, 9, 0), ("easy", 1, 14, 1, 0, 0, 16, 0), ("hard", 2, 20, 6, 1, 2, 18, 0),
+        ("hard", 8, 24, 4, 0, 1, 26, 0), ("hard", 9, 25, 3, 0, 1, 28, 8), ("classic", 10, 8, 2, 0, 0, 10, 0),
+        ("classic", 15, 7, 2, 1, 0, 10, 0), ("hard", 16, 27, 2, 0, 1, 22, 64), ("easy", 22, 15, 0, 0, 0, 16, 8),
+        ("classic", 23, 9, 1, 0, 0, 10, 0), ("hard", 29, 26, 2, 0, 1, 24, 0), ("easy", 30, 13, 2, 0, 0, 16, 1 << 23),
+    ]
+    max_combo = {"easy": 16, "hard": 30, "classic": 10}
+    scores = []
+    for i, (k, days, n300, n100, n50, miss, combo, mods) in enumerate(plan):
+        ts = datetime_to_ticks(base + timedelta(days=days, minutes=7 * i))
+        scores.append(legacydb.Score(0, 20240820, md5[k], PLAYER, hashlib.md5(f"replay{i}".encode()).hexdigest(),
+                                     n300, n100, n50, 0, 0, miss, 50000 * (n300 + 1), combo, miss == 0 and combo >= max_combo[k],
+                                     mods, ts, 0, 0.93 if mods & (1 << 23) else None))
+    for i, (geki, n300, katu, n100, miss) in enumerate([(5, 4, 2, 1, 0), (7, 3, 1, 1, 0), (8, 4, 0, 0, 0)]):
+        ts = datetime_to_ticks(base + timedelta(days=5 + i * 9, hours=1))
+        scores.append(legacydb.Score(3, 20240820, md5["mania"], PLAYER, hashlib.md5(f"mania{i}".encode()).hexdigest(),
+                                     n300, n100, 0, geki, katu, miss, 700000 + i * 50000, 12, miss == 0, 0, ts, 0))
+    (out / "scores.db").write_bytes(legacydb.write_scores(20240820, scores))
+    (out / "collection.db").write_bytes(legacydb.write_collections(20240820, [
+        legacydb.Collection("Warmup", [md5["easy"], md5["classic"]]),
+        legacydb.Collection("Practice: consistency", [md5["hard"], md5["mania"], "f" * 32]),
+    ]))
+    return md5
+
+
+def make_all(out: Path) -> dict:
+    out = Path(out)
+    md5 = make_install(out / "osu_install")
+    make_dump(out / "dump")
+    return md5

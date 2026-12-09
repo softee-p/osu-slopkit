@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="color-scheme" content="dark">
+<title>osu-toolkit</title>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><span class="mark" aria-hidden="true"></span><span>osu-toolkit</span></div>
+    <nav id="nav" aria-label="Sections">
+      <div class="nav-label">Beatmaps</div>
+      <a href="#search" data-view="search"><i data-icon="search"></i>Search</a>
+      <a href="#recommend" data-view="recommend"><i data-icon="compass"></i>Recommend</a>
+      <a href="#stats" data-view="stats"><i data-icon="chart"></i>Stats</a>
+      <div class="nav-label">Your osu!</div>
+      <a href="#plays" data-view="plays"><i data-icon="history"></i>My plays</a>
+      <a href="#practice" data-view="practice"><i data-icon="target"></i>Practice</a>
+      <a href="#overlay" data-view="overlay"><i data-icon="monitor"></i>Overlay</a>
+      <a href="#export" data-view="export"><i data-icon="download"></i>Export</a>
+    </nav>
+    <div class="data-status" id="data-status">Reading local data</div>
+  </aside>
+  <main id="main" tabindex="-1"></main>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

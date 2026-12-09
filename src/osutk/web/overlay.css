@@ -1,0 +1,9 @@
+html,body{margin:0;background:transparent;color:#ededed;font:13px/18px system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+.ov{display:inline-block;min-width:360px;max-width:480px;margin:8px;padding:12px 16px;border-radius:14px;
+background:rgba(15,15,16,.86);border:1px solid rgba(237,237,237,.08)}
+.ov-map{font-size:14px;font-weight:500;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dot{display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:8px;background:#85858b;vertical-align:1px}
+.ov-sub{color:#a1a1a6;margin-top:2px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ov-figs{display:flex;gap:20px;margin-top:12px}
+.ov-figs div{display:flex;flex-direction:column}
+.k{color:#85858b;font-size:12px}.v{font:500 16px/20px ui-monospace,"SF Mono",Menlo,monospace;font-variant-numeric:tabular-nums}
