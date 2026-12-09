@@ -4,7 +4,7 @@ Guide for AI coding agents (and people) working on osu-toolkit. Read this before
 
 ## What this is
 
-A local-first osu! toolkit: exact pp/star rating (rosu-pp-py), `.osr` replay analysis, offline search over data.ppy.sh dumps, reading a local osu! stable folder, exports, a 127.0.0.1 web UI and a pywebview desktop window. Python 3.10+, standard library plus `rosu-pp-py`. SQLite for storage.
+A local-first osu! toolkit: exact pp/star rating (rosu-pp-py), `.osr` replay analysis, offline search over data.ppy.sh dumps, reading a local osu! stable folder, small local models, a coach, tournament helpers, exports, a 127.0.0.1 web UI and a pywebview desktop window. Python 3.10+, standard library plus `rosu-pp-py` (numpy only for training, Pillow and pypresence optional). SQLite for storage.
 
 ## Layout
 
@@ -37,9 +37,17 @@ src/osutk/
   tosu.py         OPTIONAL stdlib WebSocket client for the user's own tosu (loopback only), normalizer, bridge thread
   share.py        session/PB/radar/replay cards (one vector scene -> SVG, or PNG via Pillow), static profile site
   cli_phase3.py   CLI commands library, collections, tosu, share
+  ml.py           model files (load/save JSON, OSUTK_MODELS override), features, plain-Python predictions
+  ml_train.py     numpy training from an imported dump: stars, pp, embedding, profile (k-means), next PB; metrics, card.json
+  models/         shipped model JSON + card.json (source and metrics per model); keep the total under 5 MB
+  insights.py     models applied to local plays and dump players: profile, next PB, similar, recommend, star check
+  coach.py        rule-based coaching text; OPTIONAL Ollama on loopback only (check_url, check_model refuses cloud)
+  tourney.py      mappool builder by slots and star range, pool stats/exports, seeding and bracket order
+  presence.py     OPTIONAL Discord Rich Presence (pypresence, user's own client id, >= 15 s between updates)
+  cli_phase3b.py  CLI commands ml, coach, tourney, discord
   fixtures.py     generated sample data, maps and replays (`osutk make-fixtures DIR`)
-  web/            index.html, app.js, phase2.js, phase3.js, app.css, overlay.*  (no build step, no CDN)
-tests/            pytest; conftest.py blocks every non-loopback socket; mock_tosu.py is a fake tosu on 127.0.0.1
+  web/            index.html, app.js, phase2.js, phase3.js, phase3b.js, app.css, overlay.*  (no build step, no CDN)
+tests/            pytest; conftest.py blocks every non-loopback socket; mock_tosu.py / mock_ollama.py are fakes on 127.0.0.1
 fixtures/         committed output of `osutk make-fixtures fixtures`
 packaging/        PyInstaller entry point and build.sh
 docs/             README screenshots
@@ -57,6 +65,8 @@ osutk --db /tmp/t.sqlite scan fixtures/osu_install
 osutk --db /tmp/t.sqlite replay analyze "fixtures/osu_install/Replays/<file>.osr"
 osutk --db /tmp/t.sqlite serve --port 18931            # add --tosu to relay a running tosu to the overlay
 osutk --db /tmp/t.sqlite scan fixtures/osu_library && osutk --db /tmp/t.sqlite library scan   # (copy it to tmp before --apply)
+osutk --db /tmp/t.sqlite import-dump fixtures/ml_dump && osutk --db /tmp/t.sqlite ml train --out /tmp/m --modes 0   # needs .[ml]
+osutk --db /tmp/t.sqlite tourney pool --stars 4-5 && osutk --db /tmp/t.sqlite coach
 xvfb-run -a osutk desktop --smoke 3     # headless window check (prints SMOKE OK)
 bash packaging/build.sh                 # one-file build into dist/ (needs a shared-libpython Python)
 ```
@@ -72,6 +82,10 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
 - `fixtures.make_library` builds a Songs folder with a duplicate set, a missing audio file, a missing background,
   an unparsable .osu and an empty folder, plus a collection.db. Library tests copy it to tmp.
 - tosu tests use `tests/mock_tosu.py` (WebSocket server on 127.0.0.1 with a ping and a fragmented frame). Never a real tosu.
+- `fixtures.make_ml_dump` builds 900 maps and 120 generated players with four styles that improve over time; ML tests
+  train on it and assert sane metrics and determinism (same seed, same JSON apart from trained_at). Shipped models are
+  separate: retrain them from a real dump, never from the API, and keep each model's `source` honest in card.json.
+- Coach tests use `tests/mock_ollama.py`; presence tests inject a fake Presence class. Never a real Ollama or Discord.
 - Audio tests run ffmpeg on a generated sine tone and are skipped when ffmpeg is missing.
 
 ## Hard limits (do not cross)
@@ -95,6 +109,12 @@ bash packaging/build.sh                 # one-file build into dist/ (needs a sha
   Nothing writes osu!.db. Exports, .osz imports, the share site and everything else go next to the database.
 - tosu is optional and is a separate program the user runs. Only connect to its documented local WebSocket
   (`ws://127.0.0.1:24050/websocket/v2` or `/ws`), loopback only (`tosu.check_url`). Never add our own memory reader.
+- ML trains only on the public data.ppy.sh dumps or generated fixtures, never on API data. Label generated-data models
+  as such (`source` contains "generated") wherever they show up.
+- Ollama is optional and off by default: loopback URLs only, no cloud models (`coach.check_url`, `coach.check_model`),
+  and the rule-based text must keep working without it.
+- Discord presence is optional and off by default, through the local Discord IPC only, with the user's own client id.
+  Never ship an application id. Keep at least 15 s between updates.
 - Never read lazer's client.realm beyond its 24-byte header. Lazer data comes from exports and the files/ store.
 - Server writes are POST only, need `X-Osutk: 1`, a JSON body and a same-origin Origin; keep that check.
 

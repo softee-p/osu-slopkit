@@ -218,3 +218,9 @@ img.card-preview{display:block;width:100%;height:auto;border-radius:10px;border:
 @media (max-width:900px){.cards-grid,.live-figs{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .row2.eq{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
 @media (max-width:900px){.row2.eq{grid-template-columns:1fr}}
+/* phase 3b */
+.value.v-text{font:500 18px/1.3 var(--sans, system-ui);margin-top:10px}
+.coach-text p{color:var(--t1);font-size:15px;line-height:24px;margin:0 0 12px;max-width:68ch}
+pre.code.prompt{white-space:pre-wrap;color:var(--t2);max-height:280px;overflow:auto}
+.calc.tz{grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr)}
+.pool-stats{display:flex;flex-wrap:wrap;gap:16px;color:var(--t2);font-size:14px}.pool-stats b{color:var(--t1);font-weight:500;font-family:var(--mono)}

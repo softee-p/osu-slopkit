@@ -6,7 +6,7 @@ import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_DIRS = {".venv", "venv", "build", "dist", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git",
+SKIP_DIRS = {"osutk-models", ".venv", "venv", "build", "dist", "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache", ".git",
              ".cache", "node_modules", "generated", "library"}
 SKIP_DIR_GLOBS = ["*.egg-info", "osutk generated*"]
 SKIP_FILES = ["*.sqlite", "*.sqlite-*", "*.sqlite3", "*.db-journal", "*.pyc", "*.spec", ".env", ".env.*", "*.env",

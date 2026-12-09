@@ -351,7 +351,7 @@ def cmd_serve(a, conn):
     if a.osu_dir:
         local.scan(conn, a.osu_dir)
     conn.close()
-    srv = make_server(a.db, port=a.port, tosu_url=a.tosu)
+    srv = make_server(a.db, port=a.port, tosu_url=a.tosu, coach_model=a.coach_ollama, discord=a.discord, ollama_url=a.ollama_url)
     url = f"http://127.0.0.1:{srv.server_address[1]}/"
     print(f"osu-toolkit is running at {url}  (overlay: {url}overlay)  Ctrl+C to stop")
     if a.open:
@@ -394,7 +394,8 @@ def cmd_fixtures(a, conn):
     from .fixtures import make_all
     md5 = make_all(Path(a.out))
     print(f"wrote synthetic fixtures to {a.out}: osu_install/ ({len(md5)} .osu files, osu!.db, scores.db, collection.db, "
-          f"replays), dump/*.sql, osu_season/ (six weeks of plays and replays), lazer/ (a fake lazer folder) and osu_library/ (duplicates, broken maps and collections for the library tools)")
+          f"replays), dump/*.sql, osu_season/ (six weeks of plays and replays), lazer/ (a fake lazer folder), osu_library/ (duplicates, broken maps and collections for the library tools) "
+          f"and ml_dump/ (900 maps and 120 generated players for training and testing the models)")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -479,6 +480,11 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--open", action="store_true", help="open the browser")
     s.add_argument("--tosu", nargs="?", const="ws://127.0.0.1:24050/websocket/v2", metavar="URL",
                    help="optional: feed the overlay from tosu's local WebSocket (only if you run tosu)")
+    s.add_argument("--coach-ollama", nargs="?", const="llama3.2", metavar="MODEL",
+                   help="optional: let the Coach page ask a local Ollama model (off by default)")
+    s.add_argument("--ollama-url", default="http://127.0.0.1:11434", help="Ollama address; loopback only")
+    s.add_argument("--discord", nargs="?", const="", metavar="CLIENT_ID",
+                   help="optional: Discord Rich Presence with your own application id (or OSUTK_DISCORD_CLIENT_ID)")
     s.set_defaults(fn=cmd_serve)
 
     s = sub.add_parser("user", help="optional: your own osu! account via your own OAuth app")
@@ -487,9 +493,10 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--keyring", action="store_true", help="keep the short-lived token in your OS keyring")
     s.add_argument("--no-browser", action="store_true"); s.set_defaults(fn=cmd_user)
 
-    from . import cli_phase2, cli_phase3
+    from . import cli_phase2, cli_phase3, cli_phase3b
     cli_phase2.register(sub)
     cli_phase3.register(sub)
+    cli_phase3b.register(sub)
 
     s = sub.add_parser("make-fixtures", help="write synthetic sample data")
     s.add_argument("out"); s.set_defaults(fn=cmd_fixtures)
@@ -513,7 +520,7 @@ def main(argv=None) -> int:
     conn = connect(a.db)
     try:
         rc = a.fn(a, conn)
-    except (LookupError, ValueError, FileNotFoundError, FileExistsError, PillowMissing, TosuError) as e:
+    except (LookupError, ValueError, FileNotFoundError, FileExistsError, PillowMissing, TosuError, RuntimeError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     finally:

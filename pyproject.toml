@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "osu-toolkit"
-version = "0.4.0"
+version = "0.5.0"
 description = "Local-first osu! toolkit: exact pp and star rating (rosu-pp), replay analysis, offline dump search, local osu! stable data and exports. No shared API keys, no scraping."
 readme = "README.md"
 license = { text = "MIT" }
@@ -13,8 +13,10 @@ dependencies = ["rosu-pp-py==4.0.2"]
 
 [project.optional-dependencies]
 keyring = ["keyring==25.5.0"]
-dev = ["pytest==8.3.4", "Pillow==13.0.0"]
+dev = ["pytest==8.3.4", "Pillow==13.0.0", "numpy==2.5.5", "pypresence==4.6.2"]
 cards = ["Pillow==13.0.0"]
+ml = ["numpy==2.5.5"]
+discord = ["pypresence==4.6.2"]
 desktop = ["pywebview[qt]==6.2.1"]
 build = ["pyinstaller==6.22.3"]
 
@@ -25,7 +27,7 @@ osutk = "osutk.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-osutk = ["web/*"]
+osutk = ["web/*", "models/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

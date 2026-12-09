@@ -109,6 +109,46 @@ CREATORS = ["mapper_alpha", "mapper_beta", "mapper_gamma", "mapper_delta"]
 DIFFS = [("Normal", 2.1), ("Hard", 3.6), ("Insane", 5.2)]
 
 
+SET_COLS = [
+        ("beatmapset_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("user_id", "int unsigned NOT NULL DEFAULT '0'"),
+        ("artist", "varchar(80) NOT NULL DEFAULT ''"), ("title", "varchar(80) NOT NULL DEFAULT ''"),
+        ("creator", "varchar(80) NOT NULL DEFAULT ''"), ("source", "varchar(200) DEFAULT NULL"),
+        ("tags", "varchar(1000) NOT NULL DEFAULT ''"), ("bpm", "float NOT NULL DEFAULT '60'"),
+        ("approved", "tinyint NOT NULL DEFAULT '0'"), ("play_count", "int unsigned NOT NULL DEFAULT '0'"),
+        ("submit_date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP")]
+MAP_COLS_SQL = [
+        ("beatmap_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("beatmapset_id", "mediumint unsigned DEFAULT NULL"),
+        ("user_id", "int unsigned NOT NULL DEFAULT '0'"), ("filename", "varchar(150) DEFAULT NULL"),
+        ("checksum", "varchar(32) CHARACTER SET latin1 DEFAULT NULL"), ("version", "varchar(80) NOT NULL DEFAULT ''"),
+        ("total_length", "mediumint unsigned NOT NULL DEFAULT '0'"), ("hit_length", "mediumint unsigned NOT NULL DEFAULT '0'"),
+        ("countTotal", "smallint unsigned NOT NULL DEFAULT '0'"), ("countNormal", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countSlider", "smallint unsigned NOT NULL DEFAULT '0'"), ("countSpinner", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("diff_drain", "float unsigned NOT NULL DEFAULT '0'"), ("diff_size", "float unsigned NOT NULL DEFAULT '0'"),
+        ("diff_overall", "float unsigned NOT NULL DEFAULT '0'"), ("diff_approach", "float unsigned NOT NULL DEFAULT '0'"),
+        ("playmode", "tinyint unsigned NOT NULL DEFAULT '0'"), ("approved", "tinyint NOT NULL DEFAULT '0'"),
+        ("last_update", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"), ("difficultyrating", "float NOT NULL DEFAULT '0'"),
+        ("playcount", "int unsigned NOT NULL DEFAULT '0'"), ("passcount", "int unsigned NOT NULL DEFAULT '0'"),
+        ("bpm", "float DEFAULT NULL"), ("deleted_at", "timestamp NULL DEFAULT NULL")]
+USER_COLS = [
+        ("user_id", "int unsigned NOT NULL"), ("username", "varchar(32) NOT NULL"), ("user_warnings", "tinyint NOT NULL DEFAULT '0'"),
+        ("user_type", "tinyint NOT NULL DEFAULT '0'")]
+SCORE_COLS = [
+        ("score_id", "bigint unsigned NOT NULL AUTO_INCREMENT"), ("beatmap_id", "mediumint unsigned NOT NULL DEFAULT '0'"),
+        ("user_id", "int unsigned NOT NULL"), ("score", "int NOT NULL DEFAULT '0'"), ("maxcombo", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("rank", "enum('A','B','C','D','S','SH','X','XH') NOT NULL"), ("count50", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("count100", "smallint unsigned NOT NULL DEFAULT '0'"), ("count300", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countmiss", "smallint unsigned NOT NULL DEFAULT '0'"), ("countgeki", "smallint unsigned NOT NULL DEFAULT '0'"),
+        ("countkatu", "smallint unsigned NOT NULL DEFAULT '0'"), ("perfect", "tinyint unsigned NOT NULL DEFAULT '0'"),
+        ("enabled_mods", "smallint unsigned NOT NULL DEFAULT '0'"), ("date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"),
+        ("pp", "float DEFAULT NULL"), ("replay", "tinyint unsigned NOT NULL DEFAULT '0'"), ("hidden", "tinyint NOT NULL DEFAULT '0'"),
+        ("country_acronym", "char(2) NOT NULL DEFAULT ''")]
+STATS_COLS = [
+        ("user_id", "int unsigned NOT NULL"), ("count300", "int NOT NULL DEFAULT '0'"), ("count100", "int NOT NULL DEFAULT '0'"),
+        ("rank_score", "float unsigned NOT NULL"), ("rank_score_index", "int unsigned NOT NULL"),
+        ("accuracy_new", "float unsigned NOT NULL"), ("playcount", "mediumint NOT NULL"),
+        ("country_acronym", "char(2) NOT NULL DEFAULT ''"), ("level", "float unsigned NOT NULL DEFAULT '0'")]
+
+
 def make_dump(out: Path, seed: int = 7) -> None:
     rng = random.Random(seed)
     out.mkdir(parents=True, exist_ok=True)
@@ -132,31 +172,11 @@ def make_dump(out: Path, seed: int = 7) -> None:
                          round(rng.uniform(3, 5), 1), od, ar, mode, 1 if i < 9 else 4, "2024-02-01 00:00:00", stars,
                          rng.randint(1000, 500000), rng.randint(100, 50000), float(sets[-1][7]), None])
     maps[5][-1] = "2024-03-01 00:00:00"  # one deleted map, must be excluded
-    (out / "osu_beatmapsets.sql").write_text(_dump("osu_beatmapsets", [
-        ("beatmapset_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("user_id", "int unsigned NOT NULL DEFAULT '0'"),
-        ("artist", "varchar(80) NOT NULL DEFAULT ''"), ("title", "varchar(80) NOT NULL DEFAULT ''"),
-        ("creator", "varchar(80) NOT NULL DEFAULT ''"), ("source", "varchar(200) DEFAULT NULL"),
-        ("tags", "varchar(1000) NOT NULL DEFAULT ''"), ("bpm", "float NOT NULL DEFAULT '60'"),
-        ("approved", "tinyint NOT NULL DEFAULT '0'"), ("play_count", "int unsigned NOT NULL DEFAULT '0'"),
-        ("submit_date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP")], sets, split=6), "utf-8")
-    (out / "osu_beatmaps.sql").write_text(_dump("osu_beatmaps", [
-        ("beatmap_id", "mediumint unsigned NOT NULL AUTO_INCREMENT"), ("beatmapset_id", "mediumint unsigned DEFAULT NULL"),
-        ("user_id", "int unsigned NOT NULL DEFAULT '0'"), ("filename", "varchar(150) DEFAULT NULL"),
-        ("checksum", "varchar(32) CHARACTER SET latin1 DEFAULT NULL"), ("version", "varchar(80) NOT NULL DEFAULT ''"),
-        ("total_length", "mediumint unsigned NOT NULL DEFAULT '0'"), ("hit_length", "mediumint unsigned NOT NULL DEFAULT '0'"),
-        ("countTotal", "smallint unsigned NOT NULL DEFAULT '0'"), ("countNormal", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("countSlider", "smallint unsigned NOT NULL DEFAULT '0'"), ("countSpinner", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("diff_drain", "float unsigned NOT NULL DEFAULT '0'"), ("diff_size", "float unsigned NOT NULL DEFAULT '0'"),
-        ("diff_overall", "float unsigned NOT NULL DEFAULT '0'"), ("diff_approach", "float unsigned NOT NULL DEFAULT '0'"),
-        ("playmode", "tinyint unsigned NOT NULL DEFAULT '0'"), ("approved", "tinyint NOT NULL DEFAULT '0'"),
-        ("last_update", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"), ("difficultyrating", "float NOT NULL DEFAULT '0'"),
-        ("playcount", "int unsigned NOT NULL DEFAULT '0'"), ("passcount", "int unsigned NOT NULL DEFAULT '0'"),
-        ("bpm", "float DEFAULT NULL"), ("deleted_at", "timestamp NULL DEFAULT NULL")], maps, split=20), "utf-8")
+    (out / "osu_beatmapsets.sql").write_text(_dump("osu_beatmapsets", SET_COLS, sets, split=6), "utf-8")
+    (out / "osu_beatmaps.sql").write_text(_dump("osu_beatmaps", MAP_COLS_SQL, maps, split=20), "utf-8")
     users = [(2, "fixture_alpha", "GR"), (3, "fixture_beta", "DE"), (4, "fixture_gamma", "JP"),
              (5, "fixture_delta", "US"), (6, "fixture_eps", "BR"), (7, "fixture_zeta", "KR")]
-    (out / "sample_users.sql").write_text(_dump("sample_users", [
-        ("user_id", "int unsigned NOT NULL"), ("username", "varchar(32) NOT NULL"), ("user_warnings", "tinyint NOT NULL DEFAULT '0'"),
-        ("user_type", "tinyint NOT NULL DEFAULT '0'")], [[u, n, 0, 0] for u, n, _ in users]), "utf-8")
+    (out / "sample_users.sql").write_text(_dump("sample_users", USER_COLS, [[u, n, 0, 0] for u, n, _ in users]), "utf-8")
     from .pp import pp_for_map
     std_maps = [m for m in maps if m[16] == 0 and m[-1] is None]
     scores, sid_ = [], 5000000
@@ -181,16 +201,7 @@ def make_dump(out: Path, seed: int = 7) -> None:
             scores.append([sid_, m[0], u, rng.randint(100000, 9000000), combo, rank, n50, n100, n300, miss, 0, 0,
                            int(miss == 0), rng.choice([0, 0, 8, 64, 72, 16]), "2024-0%d-1%d 18:00:00" % (rng.randint(3, 9), rng.randint(0, 9)),
                            round(est["pp"], 3), 0, 0, cc])
-    (out / "osu_scores_high.sql").write_text(_dump("osu_scores_high", [
-        ("score_id", "bigint unsigned NOT NULL AUTO_INCREMENT"), ("beatmap_id", "mediumint unsigned NOT NULL DEFAULT '0'"),
-        ("user_id", "int unsigned NOT NULL"), ("score", "int NOT NULL DEFAULT '0'"), ("maxcombo", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("rank", "enum('A','B','C','D','S','SH','X','XH') NOT NULL"), ("count50", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("count100", "smallint unsigned NOT NULL DEFAULT '0'"), ("count300", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("countmiss", "smallint unsigned NOT NULL DEFAULT '0'"), ("countgeki", "smallint unsigned NOT NULL DEFAULT '0'"),
-        ("countkatu", "smallint unsigned NOT NULL DEFAULT '0'"), ("perfect", "tinyint unsigned NOT NULL DEFAULT '0'"),
-        ("enabled_mods", "smallint unsigned NOT NULL DEFAULT '0'"), ("date", "timestamp NOT NULL DEFAULT CURRENT_TIMESTAMP"),
-        ("pp", "float DEFAULT NULL"), ("replay", "tinyint unsigned NOT NULL DEFAULT '0'"), ("hidden", "tinyint NOT NULL DEFAULT '0'"),
-        ("country_acronym", "char(2) NOT NULL DEFAULT ''")], scores, split=len(scores) // 2), "utf-8")
+    (out / "osu_scores_high.sql").write_text(_dump("osu_scores_high", SCORE_COLS, scores, split=len(scores) // 2), "utf-8")
     stats = []
     for u, _n, cc in users:
         mine = sorted((s[15] for s in scores if s[2] == u), reverse=True)
@@ -200,11 +211,7 @@ def make_dump(out: Path, seed: int = 7) -> None:
     stats.sort(key=lambda r: -r[3])
     for i, r in enumerate(stats):
         r[4] = i + 1
-    (out / "osu_user_stats.sql").write_text(_dump("osu_user_stats", [
-        ("user_id", "int unsigned NOT NULL"), ("count300", "int NOT NULL DEFAULT '0'"), ("count100", "int NOT NULL DEFAULT '0'"),
-        ("rank_score", "float unsigned NOT NULL"), ("rank_score_index", "int unsigned NOT NULL"),
-        ("accuracy_new", "float unsigned NOT NULL"), ("playcount", "mediumint NOT NULL"),
-        ("country_acronym", "char(2) NOT NULL DEFAULT ''"), ("level", "float unsigned NOT NULL DEFAULT '0'")], stats), "utf-8")
+    (out / "osu_user_stats.sql").write_text(_dump("osu_user_stats", STATS_COLS, stats), "utf-8")
 
 
 def make_install(out: Path) -> dict:
@@ -284,6 +291,7 @@ def make_all(out: Path) -> dict:
     make_season(out / "osu_season")
     make_lazer(out / "lazer")
     make_library(out / "osu_library")
+    make_ml_dump(out / "ml_dump")
     return md5
 
 
@@ -705,3 +713,103 @@ def make_library(out: Path) -> dict:
     (out / "collection.db").write_bytes(legacydb.write_collections(20240820, [
         legacydb.Collection("Warmup", [ids["alpha"], ids["noaudio"]]), legacydb.Collection("Tourney", [ids["nobg"]])]))
     return ids
+
+
+# ---------------------------------------------------------------- ML fixtures (generated players and maps)
+ML_TYPES = [("speed", 64, "bpm"), ("precision", 16, "od"), ("reader", 8, "ar"), ("all-round", 0, None)]
+
+
+def ml_true_stars(cs, ar, od, bpm, density) -> float:
+    """The hidden rule the generated maps follow, so tests know the right answer."""
+    import math
+    return max(0.3, min(9.5, -2.2 + 0.32 * ar + 0.1 * od + 1.7 * math.log1p(density) + 0.0075 * bpm + 0.06 * cs))
+
+
+def make_ml_dump(out: Path, seed: int = 11, n_maps: int = 900, n_users: int = 120) -> dict:
+    """A generated osu!standard dump for the ML pipeline: maps whose stars follow ml_true_stars, players of four
+    styles (DT, HR, HD, no mods) who get better over ~300 days and pick maps that suit their style."""
+    import math
+    from .pp import pp_for_map
+    rng = random.Random(seed)
+    out.mkdir(parents=True, exist_ok=True)
+    maps, sets = [], []
+    for i in range(n_maps):
+        sid, bid = 30000 + i // 4, 300000 + i
+        if i % 4 == 0:
+            bpm = rng.choice([120, 140, 160, 175, 180, 190, 200, 210, 222, 240, 260])
+            sets.append([sid, 2, f"ML Artist {i // 4}", f"ML Song {i // 4}", f"mapper{rng.randint(1, 40)}", None, "ml fixture",
+                         float(bpm), 1, 0, "2025-01-01 00:00:00"])
+        bpm = sets[-1][7]
+        cs, ar, od, hp = round(rng.uniform(2.5, 6), 1), round(rng.uniform(5, 10), 1), round(rng.uniform(4, 10), 1), round(rng.uniform(3, 8), 1)
+        drain = rng.randint(50, 330)
+        density = rng.uniform(0.8, 6.5)
+        objects = max(30, int(density * drain))
+        sliders = int(objects * rng.uniform(0.1, 0.5))
+        spinners = rng.choice([0, 0, 1, 2])
+        circles = objects - sliders - spinners
+        stars = round(ml_true_stars(cs, ar, od, bpm, objects / drain) + rng.gauss(0, 0.12), 3)
+        maps.append([bid, sid, 2, f"ml-{bid}.osu", hashlib.md5(f"ml-{bid}".encode()).hexdigest(), f"Diff {i % 4}", drain + rng.randint(0, 20),
+                     drain, objects, circles, sliders, spinners, hp, cs, od, ar, 0, 1, "2025-02-01 00:00:00", max(0.3, stars),
+                     0, 0, float(bpm), None])
+    by_id = {m[0]: m for m in maps}
+    users, scores, stats = [], [], []
+    start = datetime(2025, 9, 1, 12, 0)
+    score_id = 9000000
+    plays_per_map = {}
+    for u in range(n_users):
+        uid = 700000 + u
+        style, mod, prefers = ML_TYPES[u % 4]
+        skill = rng.uniform(2.2, 6.2)
+        growth = rng.uniform(0.2, 1.0)
+        users.append([uid, f"ml_{style}_{u}", 0, 0])
+        n = rng.randint(40, 90)
+        days = sorted(rng.uniform(0, 300) for _ in range(n))
+        used = set()
+        for k, day in enumerate(days):
+            s_now = skill + growth * day / 300 + rng.gauss(0, 0.15)
+            this_mod = mod if rng.random() < 0.75 else 0
+            factor = 1.38 if this_mod & 64 else 1.08 if this_mod & 16 else 1.0
+            cand = [m for m in maps if m[0] not in used and abs(m[19] * factor - (s_now - 0.4)) < 0.6]
+            if not cand:
+                continue
+            if prefers:
+                key = {"bpm": lambda m: m[22], "od": lambda m: m[14], "ar": lambda m: m[15]}[prefers]
+                cand.sort(key=key, reverse=True)
+                cand = cand[:max(5, len(cand) // 3)]
+            m = rng.choice(cand)
+            used.add(m[0])
+            plays_per_map[m[0]] = plays_per_map.get(m[0], 0) + 1
+            sm = m[19] * factor
+            margin = s_now - sm
+            total = m[8]
+            miss = max(0, int(rng.expovariate(1.0) * max(0.2, 1.5 - margin) * total / 400))
+            acc_target = min(0.995, max(0.85, 0.955 + 0.02 * margin + rng.gauss(0, 0.01) + (0.01 if this_mod & 16 else 0)))
+            n100 = max(0, int((1 - acc_target) * 1.5 * total))
+            n50 = rng.randint(0, 2)
+            n300 = max(0, total - n100 - n50 - miss)
+            acc = (300 * n300 + 100 * n100 + 50 * n50) / (300 * total)
+            maxc = m[9] + 2 * m[10] + m[11]
+            combo = maxc if miss == 0 else rng.randint(maxc // 5, maxc - 1)
+            pp = pp_for_map({"stars": sm, "mode": 0, "od": m[14], "ar": m[15], "circles": m[9], "sliders": m[10],
+                             "spinners": m[11], "max_combo": maxc}, acc=acc, misses=miss, combo=combo)["pp"]
+            score_id += 1
+            when = start + timedelta(days=day)
+            scores.append([score_id, m[0], uid, rng.randint(100000, 9000000), combo, legacydb.grade(0, n300, n100, n50, 0, 0, miss),
+                           n50, n100, n300, miss, 0, 0, int(miss == 0), this_mod, when.strftime("%Y-%m-%d %H:%M:%S"),
+                           round(pp, 3), 0, 0, "GR"])
+    for m in maps:
+        m[20] = plays_per_map.get(m[0], 0) * 1000 + rng.randint(0, 900)
+        m[21] = m[20] // 3
+    for u in users:
+        mine = sorted((s[15] for s in scores if s[2] == u[0]), reverse=True)
+        stats.append([u[0], 0, 0, round(sum(p * 0.95 ** i for i, p in enumerate(mine)), 2), 0, round(rng.uniform(93, 99), 3),
+                      len(mine) * 30, "GR", 50.0])
+    stats.sort(key=lambda r: -r[3])
+    for i, r in enumerate(stats):
+        r[4] = i + 1
+    (out / "osu_beatmapsets.sql").write_text(_dump("osu_beatmapsets", SET_COLS, sets), "utf-8")
+    (out / "osu_beatmaps.sql").write_text(_dump("osu_beatmaps", MAP_COLS_SQL, maps), "utf-8")
+    (out / "sample_users.sql").write_text(_dump("sample_users", USER_COLS, users), "utf-8")
+    (out / "osu_scores_high.sql").write_text(_dump("osu_scores_high", SCORE_COLS, scores), "utf-8")
+    (out / "osu_user_stats.sql").write_text(_dump("osu_user_stats", STATS_COLS, stats), "utf-8")
+    return {"maps": len(maps), "players": len(users), "scores": len(scores)}

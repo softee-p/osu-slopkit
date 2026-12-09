@@ -16,6 +16,10 @@ A free, open-source, local-first toolkit for osu! players. It works on your own 
 - **Library tools**: find duplicate and broken maps, clean up your Songs folder, remove backgrounds or videos, and manage collections. Everything is a dry run first, files are moved to a quarantine folder instead of deleted, and `undo` puts them back.
 - **Sharing**: cards for a session, a personal best, your skill radar or a replay (SVG or PNG), and a static profile site you can host anywhere. All made on your computer; nothing is uploaded.
 - **Live overlay with tosu (optional)**: if you already run [tosu](https://github.com/tosuapp/tosu), the overlay can show live accuracy, combo, pp and misses from it.
+- **Insights from small local models**: a star predictor, maps like your best plays, which kind of player you resemble and how likely a new top play is. Trained on the public data.ppy.sh dumps (never the API); the model files ship with the toolkit (34 KB) and run without extra packages.
+- **Coach**: your weak spots in plain words from your own scores, replays, radar and drills. Optionally a model you run yourself in [Ollama](https://ollama.com) on your own computer rephrases it; off by default.
+- **Tournament helpers**: build a mappool by slots (NM/HD/HR/DT/FM/TB) and a star range from a dump, see pool stats, export it (JSON, CSV, Markdown or a `collection.db`), and seed players from the dump's player stats.
+- **Discord Rich Presence (optional)**: show your current map or last play in Discord, through the Discord app on your computer, with your own Discord application id. Off by default.
 - **Desktop window**: `osutk desktop` opens the app in its own window instead of a browser tab.
 - **Export**: make a single-file HTML report, a music playlist, a `collection.db` osu! can load, or CSV/JSON files.
 - **User mode (optional)**: sign in with *your own* osu! account and *your own* API app to pull your latest scores now and then.
@@ -274,7 +278,7 @@ osutk serve                    # then open http://127.0.0.1:8727
 osutk serve --osu-dir "C:\Users\you\AppData\Local\osu!" --open
 ```
 
-It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, **progress**, **goals**, the overlay, practice, **drills**, **map tools**, **songs and collections**, **share**, **osu!lazer** and exports. Pages that write something (goals, generated maps, collections, cleanup) only accept requests from the page itself. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
+It has pages for search, a **pp calculator** (mods, speed, mode conversion, accuracy or hit counts), suggestions, stats, your plays, **replays**, **progress**, **goals**, the overlay, practice, **drills**, **map tools**, **songs and collections**, **share**, **insights**, **coach**, **tournament**, **osu!lazer** and exports. Pages that write something (goals, generated maps, collections, cleanup) only accept requests from the page itself. It only listens on your own computer (127.0.0.1), refuses requests from other addresses, and the page can't load anything from the internet.
 
 **Stream overlay**: in OBS, add a Browser source with `http://127.0.0.1:8727/overlay`, sized 420 × 140. The background is see-through. It shows your last play and your current session, and checks your `scores.db` every 3 seconds. osu! stable writes a score when a play ends, so the overlay updates after each play, not during it.
 
@@ -298,6 +302,72 @@ osutk share site -o my-osu-site             # profile, plays, sessions, replays 
 ```
 
 Cards are 1200 × 630 (the usual size for link previews). SVG needs nothing extra; PNG needs Pillow (`pip install "osu-toolkit[cards]"`). The site is plain HTML and CSS with the cards as files: no scripts, no web fonts, nothing loaded from the internet, so it opens offline and you can put it on any static host (GitHub Pages, Cloudflare, a USB stick). Nothing is uploaded by the toolkit. The **Share** page in the web app previews and downloads the cards and writes the site.
+
+## Insights (small local models)
+
+```bash
+osutk ml info                          # the models, where their data came from and how well they did
+osutk ml profile                       # which group of players your top plays look like, with percentiles
+osutk ml next-pb                       # chance of a new top play in your next 20 plays
+osutk ml recommend -k 15               # maps from the imported dump like your best plays, a bit harder, not played yet
+osutk ml similar 75 -k 10              # maps like beatmap 75 (md5, beatmap id or .osu path; --from local for your own maps)
+osutk ml stars map.osu --mods DT       # star prediction from the map's numbers, next to the exact rosu-pp value
+osutk ml profile --user 123 --mode 1   # a player from an imported dump instead of you
+```
+
+The models are small on purpose: a one-layer neural net for star rating and taiko pp, a 6-number "map fingerprint" (PCA of BPM, length, AR/OD/CS/HP, note counts and density) for similar maps, k-means groups for the player profile, and logistic regression for the next top play. Predictions run in plain Python. Training needs numpy:
+
+```bash
+pip install "osu-toolkit[ml]"
+osutk --db dump.sqlite ml train --out my-models          # after osutk import-dump <a data.ppy.sh folder>
+OSUTK_MODELS=my-models osutk ml profile                  # your own models win over the shipped ones
+```
+
+**Where the shipped models come from.** The standard data.ppy.sh samples are 1–1.3 GB each, too big to train on here, so the shipped models use `2026_12_01_performance_taiko_random_10000` (196 MB). It has the beatmap table for all four modes, but scores and player stats only for taiko. So:
+
+| Model | Data | Result on held-out data |
+|---|---|---|
+| Star rating, osu! / taiko / catch / mania | real dump beatmaps | off by 0.23 / 0.29 / 0.28 / 0.26 stars on average (guessing the average: 1.39–1.59) |
+| Taiko star rating with DT / HR / HT | real dump mod ratings | off by 0.16 / 0.15 / 0.09 stars |
+| Taiko pp | real dump, 50,428 scores | median error 9.6 % |
+| Map fingerprint, all modes | real dump beatmaps | keeps 91–96 % of the variation |
+| Taiko player groups | real dump, 1,667 players | 6 groups, silhouette 0.25 (groups overlap a lot) |
+| Taiko next top play | real dump, 1,360 players | AUC 0.79 (0.5 is a coin flip); the size of the next top play is barely better than a fixed guess |
+| **osu! player groups and next top play** | **generated fixtures, not real players** | labelled as such in the app and the command line |
+
+Honest notes: on the real taiko data, "maps like my best plays" found the map a player went on to play 8.5 % of the time in the top 50, against 0.7 % for random picks, but plain popularity found it 9.0 % of the time. The fingerprint is useful for "maps like this one"; it doesn't beat popularity at guessing what people play next. For osu!standard, rosu-pp is already exact when you have the `.osu` file, so there's no pp model for it, and its HR/DT star estimates use a fixed factor scaled by the model, which couldn't be checked against real mod ratings in this sample. Train on a standard dump to get real-player standard models.
+
+## Coach
+
+```bash
+osutk coach                          # plain words from fixed rules; no model needed
+osutk coach --prompt                 # the exact prompt a local model would get
+osutk coach --status                 # is Ollama running here, which models
+osutk coach --ollama --model llama3.2
+osutk serve --coach-ollama llama3.2  # adds a "Rephrase" button to the Coach page
+```
+
+The coach reads your radar, sessions and tilt, personal bests, your weakest pattern from the drills, your latest replay analysis and the player-group model, and writes three to five short notes. With `--ollama` it sends those facts and notes to [Ollama](https://github.com/ollama/ollama) (MIT) on `127.0.0.1:11434` and shows the model's rewording. It only talks to your own computer: other addresses and Ollama's cloud models are refused, and if Ollama isn't running you get the rule-based text and the reason. The prompt template is in `coach.py` and on the Coach page.
+
+## Tournament helpers
+
+```bash
+osutk tourney pool --slots "NM5 HD3 HR3 DT4 FM2 TB1" --stars 5.0-5.8 --seed 1 -o pool.json -o pool.db
+osutk tourney stats pool.json
+osutk tourney seed --top 16 --groups 4            # or --players "id,name,..." or --country GR; --method pp
+```
+
+The pool builder picks ranked or approved maps (add `--loved`) from the imported dump: stars rise across each slot, one map per beatmap set, at most two per mapper (`--mapper-limit`), 75 s to 5 min (the tiebreaker is longer), and a small preference for well-known maps. HR and DT star ratings come from the star model and are marked with `*`; check them with `osutk pp` on the `.osu` files before you publish a pool. HR maps with big circles and DT maps over 300 BPM are avoided. Seeding ranks players by 60 % total pp and 40 % their top-10 average pp (or by pp alone), and prints the first round of a standard bracket and snake-order groups. The **Tournament** page does the same.
+
+## Discord Rich Presence (optional)
+
+```bash
+pip install "osu-toolkit[discord]"
+osutk discord --client-id 123456789012345678         # or set OSUTK_DISCORD_CLIENT_ID
+osutk serve --discord 123456789012345678              # same, while the web app runs
+```
+
+Create your own application at [discord.com/developers/applications](https://discord.com/developers/applications) and use its id; none ships with the toolkit. It uses [pypresence](https://github.com/qwertyquerty/pypresence) (MIT) to talk to the Discord app on your computer through its local connection, shows your last play and session (or the live map while tosu runs) and updates at most every 15 seconds. It's off unless you start it.
 
 ## Desktop window
 
@@ -383,7 +453,7 @@ Every line of code, every test, the sample data and this README were written by 
 
 How it was built, in practice:
 
-- The agents work only with local files, generated test data and open-source libraries with permissive licences (rosu-pp-py is MIT, pywebview is BSD).
+- The agents work only with local files, generated test data and open-source libraries with permissive licences (rosu-pp-py is MIT, pywebview and NumPy are BSD, pypresence is MIT).
 - They never call the osu! API, never scrape osu! pages and never use anyone's keys. The test suite fails if anything tries to connect to another computer.
 - Replays and maps used in the tests are generated by the toolkit itself (`osutk make-fixtures`), so the expected answers are known exactly.
 
@@ -392,11 +462,11 @@ If you find something wrong, an issue with a replay or map that shows it is the 
 ## Tests
 
 ```bash
-pip install -e ".[dev]"     # includes Pillow for the PNG card tests
+pip install -e ".[dev]"     # includes Pillow (PNG cards), numpy (model training) and pypresence
 pytest
 ```
 
-The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, lazer scoring and lazer mods, the labelled fallback), the map generator (timings at every speed, cuts, AR/OD maths, unique names and MD5s, BeatmapID 0, never overwriting, real ffmpeg audio checked by duration), stream/jump detection and misses per pattern, sessions, streaks, tilt, personal bests, the radar and goals, lazer replays, lazer accuracy and classic score, the `files/` store, `.osz` zip-path safety and `.osk`, `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, the library tools (duplicates, broken maps, every collection change with its backup and atomic write, import/export, cleanup and strip moved to quarantine and undone back to the exact same files, undo refusing to overwrite), the tosu client against a fake tosu on 127.0.0.1 (ping, fragmented frames, v1 and v2 messages, refusing non-local addresses), cards (valid SVG, PNG size, same output every time) and the profile site (every link resolves, no scripts or outside URLs), suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
+The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (including byte-for-byte round trips and an old 2013-style `osu!.db` entry), `.osu` files (v3, v9 and v14, BPM changes, slider velocity, mania hold notes), the dump importer (escaped text, comments, gzip, tiny read sizes, skipping unchanged files), pp and star ratings (pinned rosu-pp values with and without mods, custom speed, mode conversion, hit counts, lazer scoring and lazer mods, the labelled fallback), the map generator (timings at every speed, cuts, AR/OD maths, unique names and MD5s, BeatmapID 0, never overwriting, real ffmpeg audio checked by duration), stream/jump detection and misses per pattern, sessions, streaks, tilt, personal bests, the radar and goals, lazer replays, lazer accuracy and classic score, the `files/` store, `.osz` zip-path safety and `.osk`, `.osr` replays (byte-for-byte round trip, frame quirks, life bar, Target Practice), replay analysis against generated replays where the true hit errors and misses are known (NM, HR, DT, mania, taiko, catch), comparison and heatmaps, the library tools (duplicates, broken maps, every collection change with its backup and atomic write, import/export, cleanup and strip moved to quarantine and undone back to the exact same files, undo refusing to overwrite), the tosu client against a fake tosu on 127.0.0.1 (ping, fragmented frames, v1 and v2 messages, refusing non-local addresses), cards (valid SVG, PNG size, same output every time) and the profile site (every link resolves, no scripts or outside URLs), the models (sane metrics on generated data, the same seed giving the same files, plain-Python predictions matching numpy, mode-aware mods, the shipped models loading with honest labels), insights on your plays, the coach with and without a fake Ollama on 127.0.0.1 (and refusing other addresses and cloud models), mappools (slots, one map per set, the mapper limit, every export format), seeding and brackets, Discord presence with a fake Discord client and the 15-second minimum, suggestions, local scans, exports, the web app, the command line, and user mode's speed limit, saved answers, allowed requests and sign-in checks (all with a fake osu! server).
 
 ## Known limits
 
@@ -410,10 +480,14 @@ The tests cover reading and writing `scores.db`, `collection.db` and `osu!.db` (
 - Importing very large dumps is limited by Python's speed: about 3 million rows a minute on the test machine, so a full scores dump with hundreds of millions of rows takes hours. The smaller "top 1000" or "random" dumps import in seconds to minutes.
 - Without tosu, the overlay shows your last finished play, not live gameplay. Live data needs tosu running.
 - Library tools are for osu! stable's Songs folder. lazer stores maps by hash in `files/` and isn't cleaned up.
+- The shipped osu!standard player-group and next-top-play models were trained on generated data, and the other player models on taiko players. Run `osutk ml train` on a standard dump for real standard models.
+- The recommender doesn't beat plain popularity at guessing what a player plays next (see Insights).
+- Pool HR/DT star ratings are model estimates; check important ones with `osutk pp` on the `.osu` file.
+- The coach's Ollama text is a rewording by a small local model; the facts and numbers come from the toolkit, but a model can still phrase something wrong.
 - Moving maps doesn't update `osu!.db` (the toolkit never writes it); osu! picks it up after F5 or a restart.
 
 ## License
 
 MIT, see [LICENSE](LICENSE). osu! is a trademark of ppy Pty Ltd. This project is not affiliated with or endorsed by ppy.
 The interface design followed the unslop approach by Damir Sokolovsky (@heydamir, CC BY 4.0).
-pp and star ratings: [rosu-pp](https://github.com/MaxOhn/rosu-pp) / [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) by MaxOhn (MIT). Desktop window: [pywebview](https://github.com/r0x0r/pywebview) (BSD-3-Clause).
+pp and star ratings: [rosu-pp](https://github.com/MaxOhn/rosu-pp) / [rosu-pp-py](https://github.com/MaxOhn/rosu-pp-py) by MaxOhn (MIT). Desktop window: [pywebview](https://github.com/r0x0r/pywebview) (BSD-3-Clause). Model training: [NumPy](https://numpy.org) (BSD-3-Clause). Discord: [pypresence](https://github.com/qwertyquerty/pypresence) (MIT). Shipped models are trained on the public [data.ppy.sh](https://data.ppy.sh) dumps.

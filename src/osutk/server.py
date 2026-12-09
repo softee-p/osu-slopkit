@@ -160,6 +160,16 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError("op must be create, rename, delete, merge, add or remove")
             kw = {k: b[k] for k in allowed[op] if k in b}
             return self._json(library.change_collections(conn, op, bool(b.get("apply")), **kw))
+        if path == "/api/coach/ollama":
+            from . import coach
+            model = getattr(self.server, "coach_model", None)
+            if not model:
+                raise LookupError("the local Ollama coach is off; start with `osutk serve --coach-ollama [MODEL]`")
+            return self._json(coach.coach(conn, True, self.server.ollama_url, model))
+        if path == "/api/tourney/pool":
+            from . import tourney
+            return self._json(tourney.build_pool(conn, str(b.get("slots") or tourney.DEFAULT_SLOTS), b.get("stars") or "5.0-5.8",
+                                                 int(b.get("mode") or 0), int(b.get("seed") or 0), loved=bool(b.get("loved"))))
         if path == "/api/library/cleanup":
             return self._json(library.cleanup(conn, bool(b.get("apply")), bool(b.get("broken"))))
         if path == "/api/library/strip":
@@ -208,6 +218,40 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"error": str(e)}, 400)
         except Exception as e:  # pragma: no cover
             return self._json({"error": f"internal error: {e}"}, 500)
+
+    def _phase3b(self, conn, path, qs):
+        from . import insights
+        user = int(qs["user"]) if qs.get("user") else None
+        mode = int(qs.get("mode") or 0)
+        if path == "/api/ml/models":
+            return self._json(insights.models_info())
+        if path == "/api/ml/profile":
+            return self._json(insights.profile(conn, user, mode))
+        if path == "/api/ml/nextpb":
+            return self._json(insights.next_pb(conn, user, mode))
+        if path == "/api/ml/recommend":
+            return self._json(insights.recommend(conn, int(qs.get("k") or 12), qs.get("from") or "dump"))
+        if path == "/api/ml/similar":
+            return self._json(insights.similar(conn, qs["map"], int(qs.get("k") or 10), qs.get("from") or "dump"))
+        if path == "/api/ml/stars":
+            return self._json(insights.star_check(conn, qs["map"], qs.get("mods") or 0))
+        if path == "/api/coach":
+            from . import coach
+            r = coach.coach(conn)
+            model = getattr(self.server, "coach_model", None)
+            r["ollama"] = {"enabled": bool(model), "model": model,
+                           **(coach.ollama_status(self.server.ollama_url) if model else {})}
+            r["prompt_template"] = coach.PROMPT_TEMPLATE
+            return self._json(r)
+        if path == "/api/tourney/seed":
+            from . import tourney
+            players = [p for p in (qs.get("players") or "").split(",") if p.strip()] or None
+            return self._json(tourney.seed_players(conn, players, int(qs.get("top") or 16), qs.get("country") or None, mode,
+                                                   qs.get("method") or "skill", int(qs.get("groups") or 0)))
+        if path == "/api/discord":
+            d = getattr(self.server, "discord", None)
+            return self._json(d.snapshot() if d else {"enabled": False})
+        raise LookupError("not found")
 
     def _static(self, name: str):
         p = (WEB / name).resolve()
@@ -353,6 +397,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json(lazer.status(conn))
         if path == "/api/library":
             return self._json(library.library_report(conn))
+        if path.startswith("/api/ml/") or path.startswith("/api/coach") or path in ("/api/tourney/seed", "/api/discord"):
+            return self._phase3b(conn, path, qs)
         if path == "/api/collections":
             return self._json({"collections": library.list_collections(conn),
                                "file": str(library.collection_file(conn))})
@@ -421,7 +467,8 @@ def _mapgen_args(b: dict) -> dict:
             "engine": "rubberband" if b.get("engine") == "rubberband" else "atempo", "label": (b.get("label") or None)}
 
 
-def make_server(db_path, host="127.0.0.1", port=8727, tosu_url: str | None = None) -> ThreadingHTTPServer:
+def make_server(db_path, host="127.0.0.1", port=8727, tosu_url: str | None = None, coach_model: str | None = None,
+                discord: str | None = None, ollama_url: str = "http://127.0.0.1:11434") -> ThreadingHTTPServer:
     if host not in ("127.0.0.1", "localhost", "::1"):
         raise ValueError("the web UI only binds to loopback (127.0.0.1)")
     handler = type("BoundHandler", (Handler,), {})
@@ -431,6 +478,15 @@ def make_server(db_path, host="127.0.0.1", port=8727, tosu_url: str | None = Non
     if tosu_url:  # optional live data from tosu (a separate program the user runs); never our own memory reading
         from .tosu import TosuBridge
         srv.tosu = TosuBridge(tosu_url).start()
+    srv.coach_model, srv.ollama_url = coach_model, ollama_url  # None = Coach page uses rules only (default)
+    if coach_model:
+        from .coach import check_model, check_url
+        check_model(coach_model)
+        check_url(ollama_url)
+    srv.discord = None
+    if discord is not None:  # optional Discord Rich Presence through the local Discord app
+        from .presence import PresenceBridge
+        srv.discord = PresenceBridge(discord or None, db_path, tosu=srv.tosu).start()
     srv.seen = set()  # paths requested so far (lets `osutk desktop --smoke` prove the page's JS ran)
     real_port = srv.server_address[1]
     handler.allowed_hosts = {f"127.0.0.1:{real_port}", f"localhost:{real_port}", f"[::1]:{real_port}"}
